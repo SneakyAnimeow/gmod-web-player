@@ -104,14 +104,18 @@ fi
 
 # Make it the default sink (idempotent: setting the same default is harmless).
 pactl set-default-sink "${SINK_NAME}"
-info "Default sink set to '${SINK_NAME}'."
+pactl set-sink-mute "${SINK_NAME}" 0 || true
+pactl set-sink-volume "${SINK_NAME}" 100% || true
+info "Default sink set to '${SINK_NAME}' (unmuted, 100% volume)."
 
 # ---------------------------------------------------------------------------
 # 4. Verify the monitor source exists
 # ---------------------------------------------------------------------------
 MONITOR="${SINK_NAME}.monitor"
 if pactl list short sources 2>/dev/null | awk '{print $2}' | grep -qx "${MONITOR}"; then
-  info "Monitor source '${MONITOR}' is available."
+  pactl set-source-mute "${MONITOR}" 0 || true
+  pactl set-source-volume "${MONITOR}" 100% || true
+  info "Monitor source '${MONITOR}' is available (unmuted, 100% volume)."
 else
   fail "Monitor source '${MONITOR}' was not found. Check 'pactl list short sources' and 'pactl list short sinks'."
 fi

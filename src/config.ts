@@ -321,7 +321,7 @@ function sanitizeSettings(input: unknown): AppSettings {
       raw.preferFirewallFriendlyPorts,
       defaults.preferFirewallFriendlyPorts,
     ),
-    masterGain: clamp(raw.masterGain as number, 0, 2, defaults.masterGain),
+    masterGain: clamp(raw.masterGain as number, 0, 4, defaults.masterGain),
     muted: asBoolean(raw.muted, defaults.muted),
   };
 }

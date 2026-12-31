@@ -1549,11 +1549,11 @@ function renderMixer(state) {
   const settings = state.settings || {};
   const gainSlider = $('gain-slider');
   const rawGain = Number(settings.masterGain ?? 1);
-  const gainPct = Number.isFinite(rawGain) ? clamp(Math.round(rawGain * 100), 0, 200) : 100;
+  const gainPct = Number.isFinite(rawGain) ? clamp(Math.round(rawGain * 100), 0, 400) : 100;
   if (Date.now() > gainHoldUntil && document.activeElement !== gainSlider) {
     gainSlider.value = String(gainPct);
     setText('gain-value', `${gainPct}%`);
-    setRangeFill(gainSlider, gainPct / 2);
+    setRangeFill(gainSlider, gainPct / 4);
   }
 }
 
@@ -1609,9 +1609,9 @@ async function handleMute() {
 
 function handleGainInput() {
   const slider = $('gain-slider');
-  const pct = clamp(Number(slider.value) || 0, 0, 200);
+  const pct = clamp(Number(slider.value) || 0, 0, 400);
   setText('gain-value', `${Math.round(pct)}%`);
-  setRangeFill(slider, pct / 2);
+  setRangeFill(slider, pct / 4);
   gainHoldUntil = Date.now() + 1600;
   if (gainTimer) window.clearTimeout(gainTimer);
   gainTimer = window.setTimeout(async () => {

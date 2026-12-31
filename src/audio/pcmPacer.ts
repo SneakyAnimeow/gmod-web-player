@@ -462,7 +462,7 @@ export class PcmPacer extends EventEmitter {
 function clampGain(gain: number): number {
   if (!Number.isFinite(gain)) return 1;
   if (gain < 0) return 0;
-  if (gain > 2) return 2;
+  if (gain > 4) return 4;
   return gain;
 }
 
@@ -477,9 +477,19 @@ function formatError(err: unknown): string {
 }
 
 function applyGain(buf: Buffer, gain: number): void {
+  const knee = 0.75;
+  const headroom = 0.22; // smooth soft ceiling at 0.97 (-0.26 dBFS)
   for (let i = 0; i + 1 < buf.length; i += 2) {
-    const sample = buf.readInt16LE(i);
-    let scaled = Math.round(sample * gain);
+    const normalized = (buf.readInt16LE(i) / 32768) * gain;
+    const abs = normalized < 0 ? -normalized : normalized;
+    let limited: number;
+    if (abs <= knee) {
+      limited = normalized;
+    } else {
+      const shaped = knee + headroom * Math.tanh((abs - knee) / headroom);
+      limited = normalized < 0 ? -shaped : shaped;
+    }
+    let scaled = Math.round(limited * 32767);
     if (scaled > 32767) scaled = 32767;
     else if (scaled < -32768) scaled = -32768;
     buf.writeInt16LE(scaled, i);
