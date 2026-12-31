@@ -1,0 +1,36 @@
+services:
+  gmod-web-player:
+    build: .
+    container_name: gmod-web-player
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - ./data:/app/data
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      TRUST_PROXY: "${TRUST_PROXY:-true}"
+
+    # ---------------------------------------------------------------------
+    # Optional: LAN zeroconf discovery instead of remote device_auth pairing
+    # ---------------------------------------------------------------------
+    # Spotify Connect "device_auth" pairing (spotify.com/pair) works from
+    # anywhere over the internet and is the recommended default for VPS /
+    # remote hosting, so it works with normal Docker bridge networking.
+    #
+    # If you specifically want Spotify's local-network Zeroconf/mDNS
+    # discovery instead (authMode = "zeroconf" in the Admin Panel), mDNS
+    # multicast must reach the container. On Linux, switch to host
+    # networking by uncommenting the lines below and removing the `ports:`
+    # mapping above:
+    #
+    # network_mode: host
+    #
+    # Note: with `network_mode: host`, PORT=3000 binds directly on the host
+    # and the container no longer appears as a separate device to Docker's
+    # port publishing. Zeroconf is not supported reliably on Docker Desktop
+    # for macOS/Windows; use a Linux host or run the app directly for LAN
+    # discovery, or stick with device_auth pairing instead.

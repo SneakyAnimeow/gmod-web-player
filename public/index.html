@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#090b10">
+  <meta name="description" content="Live Spotify Connect radio stream for Garry's Mod Media Player Redux and the web.">
+  <title>GMod Spotify Radio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%231db954'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%2304140a'/%3E%3Cpath d='M20 21a16 16 0 0 0 0 22M44 21a16 16 0 0 1 0 22' fill='none' stroke='%2304140a' stroke-width='4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/player.css">
+  <script type="module" src="/player.js"></script>
+</head>
+<body>
+  <!-- Hidden continuous audio stream -->
+  <audio id="audio" src="/stream.mp3" autoplay playsinline crossorigin="anonymous" preload="auto"></audio>
+
+  <!-- Dynamic ambient album backdrop -->
+  <div id="ambient" aria-hidden="true">
+    <div id="ambientArt"></div>
+    <div class="ambient-shade"></div>
+  </div>
+
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round">
+            <circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"/>
+            <path d="M7.8 7.8a5.9 5.9 0 0 0 0 8.4"/>
+            <path d="M16.2 7.8a5.9 5.9 0 0 1 0 8.4"/>
+            <path d="M5 5a9.9 9.9 0 0 0 0 14"/>
+            <path d="M19 5a9.9 9.9 0 0 1 0 14"/>
+          </svg>
+        </span>
+        <span id="stationName">GMod Spotify Radio</span>
+      </div>
+      <div class="top-right">
+        <span id="syncIndicator" class="sync-indicator" hidden>Reconnecting…</span>
+        <nav id="topNav" class="top-nav" aria-label="Quick links">
+          <button id="topCopyBtn" class="top-link" type="button">
+            <span id="topCopyLabel">Copy GMod URL</span>
+          </button>
+          <a id="topAdminLink" class="top-link" href="/admin">Admin Panel</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="playerCard" class="card glass">
+      <section class="stage" aria-label="Now playing">
+        <div class="art-col">
+          <div id="artWrap" class="art-wrap" data-mode="waiting">
+            <img id="albumArt" alt="Album artwork" hidden>
+            <div id="artFallback" class="art-fallback">
+              <svg viewBox="0 0 400 400" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Vinyl record and radio artwork" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <radialGradient id="fbBg" cx="30%" cy="22%" r="85%">
+                    <stop offset="0%" stop-color="#1d3b2c"/>
+                    <stop offset="45%" stop-color="#111a24"/>
+                    <stop offset="100%" stop-color="#070a10"/>
+                  </radialGradient>
+                  <radialGradient id="fbGlow" cx="50%" cy="50%" r="50%">
+                    <stop offset="0%" stop-color="#1db954" stop-opacity="0.5"/>
+                    <stop offset="100%" stop-color="#1db954" stop-opacity="0"/>
+                  </radialGradient>
+                  <radialGradient id="fbDisc" cx="38%" cy="32%" r="75%">
+                    <stop offset="0%" stop-color="#2b3442"/>
+                    <stop offset="45%" stop-color="#141a23"/>
+                    <stop offset="100%" stop-color="#05070b"/>
+                  </radialGradient>
+                  <linearGradient id="fbLabel" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#28e070"/>
+                    <stop offset="55%" stop-color="#1db954"/>
+                    <stop offset="100%" stop-color="#0c7a37"/>
+                  </linearGradient>
+                  <linearGradient id="fbArm" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#dbe4f0"/>
+                    <stop offset="100%" stop-color="#7b8798"/>
+                  </linearGradient>
+                  <filter id="fbBlur" x="-30%" y="-30%" width="160%" height="160%">
+                    <feGaussianBlur stdDeviation="28"/>
+                  </filter>
+                </defs>
+                <rect width="400" height="400" fill="url(#fbBg)"/>
+                <circle cx="200" cy="205" r="175" fill="url(#fbGlow)" filter="url(#fbBlur)" opacity=".8"/>
+                <g fill="none" stroke="#8fa3b8" stroke-linecap="round" opacity=".5">
+                  <path d="M46 84 A52 52 0 0 1 98 32" stroke-width="3"/>
+                  <path d="M38 98 A72 72 0 0 1 112 24" stroke-width="2.4" opacity=".65"/>
+                  <path d="M30 112 A92 92 0 0 1 126 16" stroke-width="2" opacity=".38"/>
+                </g>
+                <g class="vinyl-disc">
+                  <circle cx="200" cy="205" r="136" fill="url(#fbDisc)" stroke="rgba(255,255,255,0.08)" stroke-width="1.5"/>
+                  <circle cx="200" cy="205" r="122" fill="none" stroke="rgba(255,255,255,0.055)" stroke-width="1.5"/>
+                  <circle cx="200" cy="205" r="108" fill="none" stroke="rgba(255,255,255,0.05)" stroke-width="1.5"/>
+                  <circle cx="200" cy="205" r="94" fill="none" stroke="rgba(255,255,255,0.045)" stroke-width="1.5"/>
+                  <circle cx="200" cy="205" r="80" fill="none" stroke="rgba(255,255,255,0.04)" stroke-width="1.5"/>
+                  <path d="M200 69 A136 136 0 0 1 322 140" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="5" stroke-linecap="round" opacity=".5"/>
+                  <circle cx="200" cy="205" r="48" fill="url(#fbLabel)"/>
+                  <circle cx="200" cy="205" r="33" fill="none" stroke="rgba(4,20,10,0.28)" stroke-width="2"/>
+                  <circle cx="200" cy="205" r="8" fill="#05070b"/>
+                  <circle cx="200" cy="205" r="3" fill="#9fb0c4" opacity=".75"/>
+                </g>
+                <g>
+                  <circle cx="330" cy="78" r="17" fill="#1a2230" stroke="rgba(255,255,255,0.18)" stroke-width="2"/>
+                  <circle cx="330" cy="78" r="6" fill="#95a3b6"/>
+                  <path d="M330 78 L292 162 L264 214" fill="none" stroke="url(#fbArm)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+                  <rect x="246" y="206" width="30" height="20" rx="6" transform="rotate(-28 261 216)" fill="#dbe4f0"/>
+                </g>
+                <g fill="rgba(255,255,255,0.2)">
+                  <rect x="40" y="332" width="5" height="18" rx="2.5"/>
+                  <rect x="52" y="324" width="5" height="26" rx="2.5"/>
+                  <rect x="64" y="336" width="5" height="14" rx="2.5"/>
+                  <rect x="76" y="328" width="5" height="22" rx="2.5"/>
+                </g>
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <div class="info-col">
+          <div id="statusPill" class="status-pill" data-status="waiting" role="status" aria-live="polite">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="statusText" class="status-text">WAITING FOR SPOTIFY SETUP</span>
+          </div>
+
+          <div class="track-meta">
+            <h1 id="trackTitle" class="track-title">GMod Spotify Radio</h1>
+            <p id="trackArtists" class="track-artists">Spotify Connect Radio</p>
+            <p id="trackAlbum" class="track-album">Waiting for Spotify setup</p>
+          </div>
+
+          <div class="progress-block">
+            <div id="progressBar" class="progress-bar" role="progressbar" aria-label="Track progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="progressFill" class="progress-fill"></div>
+            </div>
+            <div class="time-row">
+              <span id="currentTime">0:00</span>
+              <span id="durationTime">0:00</span>
+            </div>
+          </div>
+
+          <div class="visualizer">
+            <canvas id="visualizerCanvas" aria-hidden="true"></canvas>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer id="controlsBar" class="controls glass" aria-label="Player controls">
+      <div class="controls-main">
+        <button id="playToggle" class="transport-btn" type="button" data-state="connecting" aria-label="Connecting to live audio">
+          <span class="transport-icons" aria-hidden="true">
+            <svg id="playIconPlay" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor"/></svg>
+            <svg id="playIconStop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.5" fill="currentColor"/></svg>
+            <svg id="playIconLoad" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="14 38"/></svg>
+          </span>
+          <span id="playLabel">Connecting…</span>
+        </button>
+
+        <div class="volume-group">
+          <button id="muteBtn" class="icon-btn" type="button" aria-label="Mute" title="Mute" data-muted="false">
+            <svg class="icon-volume-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 9.5h3.2L12 5.6v12.8l-4.8-3.9H4z" fill="currentColor" stroke="none"/>
+              <path d="M15.4 8.7a4.7 4.7 0 0 1 0 6.6"/>
+              <path d="M18.1 6.2a8.2 8.2 0 0 1 0 11.6"/>
+            </svg>
+            <svg class="icon-volume-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 9.5h3.2L12 5.6v12.8l-4.8-3.9H4z" fill="currentColor" stroke="none"/>
+              <path d="M16 9.5l5 5"/>
+              <path d="M21 9.5l-5 5"/>
+            </svg>
+          </button>
+          <input id="volumeSlider" type="range" min="0" max="1" step="0.01" value="0.85" aria-label="Volume">
+        </div>
+      </div>
+
+      <div class="controls-stats">
+        <span id="listenerCount" class="stat-pill" title="Live listeners">
+          <span class="stat-dot" aria-hidden="true"></span>
+          <span id="listenerText">0 listening</span>
+        </span>
+        <span id="bitrateBadge" class="stat-pill">192 kbps MP3</span>
+      </div>
+
+      <div class="controls-actions">
+        <button id="copyPlsBtn" class="action-btn primary" type="button">
+          <span id="copyPlsLabel">Copy GMod URL (.pls)</span>
+        </button>
+        <button id="linksBtn" class="action-btn" type="button" aria-haspopup="dialog" aria-controls="gmodModal" aria-expanded="false">Links</button>
+        <a id="adminLink" class="action-btn" href="/admin">Admin Panel</a>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Floating autoplay unlock pill (only shown when a browser blocks autoplay) -->
+  <button id="audioGate" class="audio-gate" type="button" hidden>
+    <span class="gate-play" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5-11-6.5Z" fill="currentColor"/></svg>
+    </span>
+    <span id="audioGateText">Click to Start Audio</span>
+  </button>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <div id="gmodModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" hidden>
+    <div class="modal-backdrop" data-close-modal></div>
+    <div class="modal-panel glass">
+      <div class="modal-head">
+        <h2 id="modalTitle">Garry's Mod URLs</h2>
+        <button id="modalClose" class="icon-btn modal-close" type="button" aria-label="Close dialog">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <path d="M6 6l12 12"/>
+            <path d="M18 6L6 18"/>
+          </svg>
+        </button>
+      </div>
+      <p class="modal-desc">Paste any of these into Garry's Mod Media Player Redux, a browser, or VLC. The <code>.pls</code> playlist is the best choice for the in-game radio.</p>
+      <ul class="url-list">
+        <li class="url-row">
+          <div class="url-meta">
+            <span class="url-label">GRadio stream (.pls)</span>
+            <code id="modalPls" class="url-value"></code>
+          </div>
+          <button class="copy-mini" type="button" data-copy-target="modalPls">Copy</button>
+        </li>
+        <li class="url-row">
+          <div class="url-meta">
+            <span class="url-label">Playlist (.m3u)</span>
+            <code id="modalM3u" class="url-value"></code>
+          </div>
+          <button class="copy-mini" type="button" data-copy-target="modalM3u">Copy</button>
+        </li>
+        <li class="url-row">
+          <div class="url-meta">
+            <span class="url-label">TV screen webpage</span>
+            <code id="modalTv" class="url-value"></code>
+          </div>
+          <button class="copy-mini" type="button" data-copy-target="modalTv">Copy</button>
+        </li>
+        <li class="url-row">
+          <div class="url-meta">
+            <span class="url-label">Public web player</span>
+            <code id="modalWeb" class="url-value"></code>
+          </div>
+          <button class="copy-mini" type="button" data-copy-target="modalWeb">Copy</button>
+        </li>
+      </ul>
+      <p class="modal-hint">Tip: enable <code>mediaplayer_allow_webpages 1</code> on your Garry's Mod server to load the TV screen page inside Media Player Redux.</p>
+    </div>
+  </div>
+</body>
+</html>
