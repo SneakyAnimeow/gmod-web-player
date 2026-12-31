@@ -6,6 +6,7 @@ import type {
   EnvConfig,
   Mp3Bitrate,
   SpotifyAuthMode,
+  SpotifyBackendType,
   SpotifyBitrate,
   SpotifyDeviceType,
 } from './types.js';
@@ -14,12 +15,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   stationName: 'GMod Spotify Radio',
   deviceName: 'GMod Radio',
   deviceType: 'speaker',
+  spotifyBackend: 'librespot',
   authMode: 'device_auth',
   zeroconfEnabled: false,
   zeroconfPersistCredentials: true,
   interactiveCallbackPort: 36842,
   spotifyTokenUsername: '',
   spotifyTokenAccessToken: '',
+  soloistAudioDevice: 'gmod_radio_sink',
+  soloistApiKey: '',
   spotifyBitrate: 320,
   mp3Bitrate: 192,
   normalisationEnabled: true,
@@ -51,6 +55,8 @@ const AUTH_MODES: readonly SpotifyAuthMode[] = [
 
 const SPOTIFY_BITRATES: readonly SpotifyBitrate[] = [96, 160, 320];
 const MP3_BITRATES: readonly Mp3Bitrate[] = [128, 192, 256, 320];
+const SPOTIFY_BACKENDS: readonly SpotifyBackendType[] = ['librespot', 'soloist'];
+const SOLOIST_AUDIO_CAPTURE_MODES = ['auto', 'parec', 'disabled'] as const;
 
 function parseEnvFile(content: string): Record<string, string> {
   const result: Record<string, string> = {};
@@ -155,8 +161,10 @@ export function loadEnvConfig(): EnvConfig {
 
   const dataDir = path.resolve(process.env.DATA_DIR || './data');
   const librespotConfigDir = path.join(dataDir, 'librespot');
+  const soloistDataDir = path.join(dataDir, 'soloist');
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(librespotConfigDir, { recursive: true });
+  fs.mkdirSync(soloistDataDir, { recursive: true });
 
   const fifoPath = process.env.LIBRESPOT_FIFO_PATH
     ? path.resolve(process.env.LIBRESPOT_FIFO_PATH)
@@ -175,6 +183,14 @@ export function loadEnvConfig(): EnvConfig {
     librespotPath = fs.existsSync(bundledPath) ? bundledPath : 'go-librespot';
   }
 
+  let soloistPath: string;
+  if (process.env.SOLOIST_PATH && process.env.SOLOIST_PATH.trim().length > 0) {
+    soloistPath = process.env.SOLOIST_PATH;
+  } else {
+    const bundledSoloistPath = path.resolve('bin/soloist');
+    soloistPath = fs.existsSync(bundledSoloistPath) ? bundledSoloistPath : 'soloist';
+  }
+
   const ffmpegPath = process.env.FFMPEG_PATH || 'ffmpeg';
   const host = process.env.HOST || '0.0.0.0';
   const port = parsePort(process.env.PORT, 3000);
@@ -185,6 +201,15 @@ export function loadEnvConfig(): EnvConfig {
   const librespotApiPort = parsePort(process.env.LIBRESPOT_API_PORT, 3678);
   const librespotExternal =
     process.env.LIBRESPOT_EXTERNAL === 'true' || process.env.LIBRESPOT_EXTERNAL === '1';
+  const soloistWsHost = process.env.SOLOIST_WS_HOST || '127.0.0.1';
+  const soloistWsPort = parsePort(process.env.SOLOIST_WS_PORT, 9090);
+  const soloistExternal =
+    process.env.SOLOIST_EXTERNAL === 'true' || process.env.SOLOIST_EXTERNAL === '1';
+  const soloistAudioCaptureRaw = (process.env.SOLOIST_AUDIO_CAPTURE || '').trim().toLowerCase();
+  const soloistAudioCapture: EnvConfig['soloistAudioCapture'] =
+    (SOLOIST_AUDIO_CAPTURE_MODES as readonly string[]).includes(soloistAudioCaptureRaw)
+      ? (soloistAudioCaptureRaw as EnvConfig['soloistAudioCapture'])
+      : 'auto';
 
   return {
     host,
@@ -195,12 +220,18 @@ export function loadEnvConfig(): EnvConfig {
     sessionSecret,
     dataDir,
     librespotConfigDir,
+    soloistDataDir,
     fifoPath,
     ffmpegPath,
     librespotPath,
     librespotApiHost,
     librespotApiPort,
     librespotExternal,
+    soloistPath,
+    soloistWsHost,
+    soloistWsPort,
+    soloistExternal,
+    soloistAudioCapture,
   };
 }
 
@@ -243,6 +274,10 @@ function sanitizeSettings(input: unknown): AppSettings {
     ? (raw.authMode as SpotifyAuthMode)
     : defaults.authMode;
 
+  const spotifyBackend = SPOTIFY_BACKENDS.includes(raw.spotifyBackend as SpotifyBackendType)
+    ? (raw.spotifyBackend as SpotifyBackendType)
+    : defaults.spotifyBackend;
+
   const spotifyBitrate = SPOTIFY_BITRATES.includes(Number(raw.spotifyBitrate) as SpotifyBitrate)
     ? (Number(raw.spotifyBitrate) as SpotifyBitrate)
     : defaults.spotifyBitrate;
@@ -255,6 +290,7 @@ function sanitizeSettings(input: unknown): AppSettings {
     stationName: asNonEmptyString(raw.stationName, defaults.stationName),
     deviceName: asNonEmptyString(raw.deviceName, defaults.deviceName),
     deviceType,
+    spotifyBackend,
     authMode,
     zeroconfEnabled: asBoolean(raw.zeroconfEnabled, defaults.zeroconfEnabled),
     zeroconfPersistCredentials: asBoolean(
@@ -269,6 +305,8 @@ function sanitizeSettings(input: unknown): AppSettings {
     ),
     spotifyTokenUsername: asString(raw.spotifyTokenUsername, defaults.spotifyTokenUsername),
     spotifyTokenAccessToken: asString(raw.spotifyTokenAccessToken, defaults.spotifyTokenAccessToken),
+    soloistAudioDevice: asNonEmptyString(raw.soloistAudioDevice, defaults.soloistAudioDevice),
+    soloistApiKey: asString(raw.soloistApiKey, defaults.soloistApiKey),
     spotifyBitrate,
     mp3Bitrate,
     normalisationEnabled: asBoolean(raw.normalisationEnabled, defaults.normalisationEnabled),
@@ -328,13 +366,15 @@ export class SettingsStore {
     return { ...next };
   }
 
-  toPublicSafeSettings(): Omit<AppSettings, 'spotifyTokenAccessToken'> & {
+  toPublicSafeSettings(): Omit<AppSettings, 'spotifyTokenAccessToken' | 'soloistApiKey'> & {
     hasSpotifyAccessToken: boolean;
+    hasSoloistApiKey: boolean;
   } {
-    const { spotifyTokenAccessToken, ...rest } = this.settings;
+    const { spotifyTokenAccessToken, soloistApiKey, ...rest } = this.settings;
     return {
       ...rest,
       hasSpotifyAccessToken: spotifyTokenAccessToken.length > 0,
+      hasSoloistApiKey: soloistApiKey.length > 0,
     };
   }
 

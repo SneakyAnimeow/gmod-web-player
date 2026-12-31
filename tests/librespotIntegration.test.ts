@@ -158,12 +158,18 @@ function makeEnv(port: number, tempDir: string): EnvConfig {
     sessionSecret: 'test-secret',
     dataDir: tempDir,
     librespotConfigDir: path.join(tempDir, 'librespot'),
+    soloistDataDir: path.join(tempDir, 'soloist'),
     fifoPath: path.join(tempDir, 'spotify.fifo'),
     ffmpegPath: 'ffmpeg',
     librespotPath: '/unused-for-external-mode',
     librespotApiHost: '127.0.0.1',
     librespotApiPort: port,
     librespotExternal: true,
+    soloistPath: '/unused-for-external-mode',
+    soloistWsHost: '127.0.0.1',
+    soloistWsPort: 9090,
+    soloistExternal: false,
+    soloistAudioCapture: 'disabled',
   };
 }
 

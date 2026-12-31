@@ -10,6 +10,7 @@ export const BYTES_PER_FRAME = 4; // 2 channels * 2 bytes (s16le)
 export const TICK_MS = 20;
 export const CHUNK_FRAMES = 882; // 44100 * 20 / 1000
 export const CHUNK_BYTES = 3528; // 882 * 4
+export const MAX_EXTERNAL_QUEUE_BYTES = CHUNK_BYTES * 30; // ~600ms
 
 const TICK_NS = 20_000_000n;
 const MAX_CATCH_UP_TICKS = 3;
@@ -56,6 +57,11 @@ export class PcmPacer extends EventEmitter {
 
   private fifoFd: number | null = null;
   private frameRemainder: Buffer = EMPTY_BUFFER;
+
+  private externalActive = false;
+  private externalChunks: Buffer[] = [];
+  private externalQueuedBytes = 0;
+  private externalRemainder: Buffer = EMPTY_BUFFER;
 
   private testToneEnabled = false;
   private tonePhase1 = 0;
@@ -116,6 +122,47 @@ export class PcmPacer extends EventEmitter {
 
   isTestToneEnabled(): boolean {
     return this.testToneEnabled;
+  }
+
+  setExternalSourceActive(active: boolean): void {
+    if (this.externalActive === active) {
+      if (!active) {
+        this.clearExternalPcm();
+      }
+      return;
+    }
+    this.externalActive = active;
+    this.clearExternalPcm();
+  }
+
+  isExternalSourceActive(): boolean {
+    return this.externalActive;
+  }
+
+  pushExternalPcm(chunk: Buffer): void {
+    if (!this.externalActive || chunk.length === 0) return;
+
+    const copy = Buffer.from(chunk);
+    this.externalChunks.push(copy);
+    this.externalQueuedBytes += copy.length;
+
+    while (this.externalQueuedBytes > MAX_EXTERNAL_QUEUE_BYTES && this.externalChunks.length > 0) {
+      const excess = this.externalQueuedBytes - MAX_EXTERNAL_QUEUE_BYTES;
+      const head = this.externalChunks[0];
+      if (head.length <= excess) {
+        this.externalChunks.shift();
+        this.externalQueuedBytes -= head.length;
+      } else {
+        this.externalChunks[0] = head.subarray(excess);
+        this.externalQueuedBytes -= excess;
+      }
+    }
+  }
+
+  clearExternalPcm(): void {
+    this.externalChunks = [];
+    this.externalQueuedBytes = 0;
+    this.externalRemainder = EMPTY_BUFFER;
   }
 
   setMasterGain(gain: number): void {
@@ -243,8 +290,16 @@ export class PcmPacer extends EventEmitter {
         this.drainFifoLimited(CHUNK_BYTES);
       }
       this.frameRemainder = EMPTY_BUFFER;
+      this.clearExternalPcm();
       this.renderTestTone(out);
       source = 'test_tone';
+    } else if (this.externalActive) {
+      if (this.fifoFd !== null) {
+        this.drainFifoLimited(CHUNK_BYTES);
+      }
+      this.frameRemainder = EMPTY_BUFFER;
+      this.readExternalChunk(out);
+      source = 'browser';
     } else if (this.fifoFd !== null) {
       const alignedBytes = this.readFifoChunk(out);
       source = alignedBytes > 0 ? 'spotify' : 'silence';
@@ -302,6 +357,44 @@ export class PcmPacer extends EventEmitter {
       this.frameRemainder = Buffer.from(out.subarray(aligned, total));
       // Zero out the partial trailing frame so the emitted chunk contains
       // only whole, aligned stereo frames.
+      out.fill(0, aligned, total);
+    }
+
+    return aligned;
+  }
+
+  private readExternalChunk(out: Buffer): number {
+    let total = 0;
+
+    if (this.externalRemainder.length > 0 && total < out.length) {
+      const copyLen = Math.min(this.externalRemainder.length, out.length - total);
+      this.externalRemainder.copy(out, total, 0, copyLen);
+      total += copyLen;
+      if (copyLen < this.externalRemainder.length) {
+        this.externalRemainder = Buffer.from(this.externalRemainder.subarray(copyLen));
+      } else {
+        this.externalRemainder = EMPTY_BUFFER;
+      }
+    }
+
+    while (total < out.length && this.externalChunks.length > 0) {
+      const head = this.externalChunks[0];
+      const space = out.length - total;
+      const take = Math.min(space, head.length);
+      head.copy(out, total, 0, take);
+      total += take;
+      this.externalQueuedBytes -= take;
+      if (take >= head.length) {
+        this.externalChunks.shift();
+      } else {
+        this.externalChunks[0] = head.subarray(take);
+      }
+    }
+
+    const trailing = total % BYTES_PER_FRAME;
+    const aligned = total - trailing;
+    if (trailing > 0) {
+      this.externalRemainder = Buffer.from(out.subarray(aligned, total));
       out.fill(0, aligned, total);
     }
 

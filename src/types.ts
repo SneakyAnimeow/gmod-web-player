@@ -1,3 +1,4 @@
+export type SpotifyBackendType = 'librespot' | 'soloist';
 export type SpotifyAuthMode = 'device_auth' | 'zeroconf' | 'interactive' | 'spotify_token';
 
 export type SpotifyDeviceType =
@@ -18,12 +19,15 @@ export interface AppSettings {
   stationName: string;
   deviceName: string;
   deviceType: SpotifyDeviceType;
+  spotifyBackend: SpotifyBackendType;
   authMode: SpotifyAuthMode;
   zeroconfEnabled: boolean;
   zeroconfPersistCredentials: boolean;
   interactiveCallbackPort: number;
   spotifyTokenUsername: string;
   spotifyTokenAccessToken: string;
+  soloistAudioDevice: string;
+  soloistApiKey: string;
   spotifyBitrate: SpotifyBitrate;
   mp3Bitrate: Mp3Bitrate;
   normalisationEnabled: boolean;
@@ -43,12 +47,18 @@ export interface EnvConfig {
   sessionSecret: string;
   dataDir: string;
   librespotConfigDir: string;
+  soloistDataDir: string;
   fifoPath: string;
   ffmpegPath: string;
   librespotPath: string;
   librespotApiHost: string;
   librespotApiPort: number;
   librespotExternal: boolean;
+  soloistPath: string;
+  soloistWsHost: string;
+  soloistWsPort: number;
+  soloistExternal: boolean;
+  soloistAudioCapture: 'auto' | 'parec' | 'disabled';
 }
 
 export interface TrackInfo {
@@ -109,7 +119,18 @@ export interface AudioLevel {
   rmsDb: number;
   peak: number;
   hasSignal: boolean;
-  source: 'spotify' | 'test_tone' | 'silence';
+  source: 'spotify' | 'browser' | 'test_tone' | 'silence';
+}
+
+export interface BrowserIngestStatus {
+  active: boolean;
+  connectedAt: number | null;
+  bytesReceived: number;
+  label: string;
+  title: string;
+  artist: string;
+  album: string;
+  coverUrl: string | null;
 }
 
 export interface ListenerSummary {
@@ -124,7 +145,7 @@ export interface ListenerSummary {
 export interface LogEntry {
   id: number;
   timestamp: string;
-  source: 'app' | 'librespot' | 'ffmpeg' | 'audio';
+  source: 'app' | 'librespot' | 'soloist' | 'ingest' | 'ffmpeg' | 'audio';
   level: 'info' | 'warn' | 'error';
   message: string;
 }
@@ -139,6 +160,8 @@ export interface BinaryStatus {
 export interface DiagnosticsState {
   ffmpeg: BinaryStatus;
   librespot: BinaryStatus;
+  soloist: BinaryStatus;
+  activeBackend: SpotifyBackendType;
   encoderRunning: boolean;
   encoderRestarts: number;
   fifoPath: string;
@@ -146,14 +169,17 @@ export interface DiagnosticsState {
   uptimeSeconds: number;
   bytesEncoded: number;
   testToneEnabled: boolean;
+  browserIngestActive: boolean;
 }
 
 export interface PublicStateSnapshot {
   stationName: string;
   deviceName: string;
+  spotifyBackend: SpotifyBackendType;
   daemonState: DaemonState;
   playback: PlaybackState;
   audioLevel: AudioLevel;
+  browserIngest: BrowserIngestStatus;
   listenerCount: number;
   mp3Bitrate: Mp3Bitrate;
   testToneEnabled: boolean;
@@ -163,8 +189,9 @@ export interface PublicStateSnapshot {
 }
 
 export interface AdminStateSnapshot extends PublicStateSnapshot {
-  settings: Omit<AppSettings, 'spotifyTokenAccessToken'> & {
+  settings: Omit<AppSettings, 'spotifyTokenAccessToken' | 'soloistApiKey'> & {
     hasSpotifyAccessToken: boolean;
+    hasSoloistApiKey: boolean;
   };
   deviceAuth: DeviceAuthInfo | null;
   interactiveAuth: InteractiveAuthInfo | null;

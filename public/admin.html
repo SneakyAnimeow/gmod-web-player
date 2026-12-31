@@ -88,6 +88,64 @@
     </header>
 
     <main class="grid">
+      <!-- Card 0: Browser Audio Bridge -->
+      <section class="card card-wide" id="card-ingest" aria-labelledby="card-ingest-title">
+        <div class="card-head">
+          <div class="card-title-wrap">
+            <span class="card-icon icon-cyan" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="4" width="20" height="14" rx="2.5"></rect>
+                <path d="M8 21h8"></path>
+                <path d="M12 18v3"></path>
+                <path d="M8.5 11.5a3.5 3.5 0 0 1 0-3"></path>
+                <path d="M15.5 8.5a3.5 3.5 0 0 1 0 3"></path>
+              </svg>
+            </span>
+            <div>
+              <h2 id="card-ingest-title">Browser Audio Bridge <span class="badge badge-accent title-badge">RECOMMENDED ON VPS</span></h2>
+              <p class="card-sub">Stream any Chrome/Edge tab (like <code>open.spotify.com</code>) straight into <code>/stream.pls</code> — zero <code>aes key code 1</code> errors, zero extra VPS binaries.</p>
+            </div>
+          </div>
+          <span id="ingest-status-badge" class="badge badge-neutral">IDLE</span>
+        </div>
+
+        <div class="ingest-panel">
+          <div class="ingest-status-grid">
+            <div class="mini-stat">
+              <span class="mini-stat-label">Broadcast Session</span>
+              <span class="mini-stat-value" id="ingest-session-note">No active browser broadcast</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Elapsed</span>
+              <span class="mini-stat-value mono" id="ingest-elapsed">0:00</span>
+            </div>
+            <div class="mini-stat">
+              <span class="mini-stat-label">Audio Sent</span>
+              <span class="mini-stat-value mono" id="ingest-bytes">0.0 MB</span>
+            </div>
+          </div>
+
+          <div class="ingest-actions">
+            <button id="ingest-toggle-btn" class="btn btn-primary" type="button" aria-pressed="false">Broadcast Browser Tab</button>
+            <button id="ingest-force-stop-btn" class="btn btn-danger hidden" type="button">Force Stop Remote Broadcast</button>
+            <span id="ingest-source-label" class="ingest-source-label muted small">No tab captured</span>
+          </div>
+
+          <div class="ingest-meta">
+            <div class="field">
+              <label class="field-label" for="ingest-meta-title">Display Title</label>
+              <input id="ingest-meta-title" class="input" type="text" maxlength="120" autocomplete="off" placeholder="Browser Audio Broadcast" disabled>
+            </div>
+            <div class="field">
+              <label class="field-label" for="ingest-meta-artist">Display Artist</label>
+              <input id="ingest-meta-artist" class="input" type="text" maxlength="120" autocomplete="off" placeholder="Live Audio Bridge" disabled>
+            </div>
+            <button id="ingest-meta-btn" class="btn btn-secondary" type="button" disabled>Update Display</button>
+          </div>
+          <p class="field-hint ingest-hint">Pick a Chrome/Edge <strong>browser tab</strong> and tick <strong>Share tab audio</strong>. Keep the tab playing while this browser stays open — closing it or pressing Stop sharing ends the broadcast. Display fields unlock while this browser is broadcasting.</p>
+        </div>
+      </section>
+
       <!-- Card 1: Quick-Connect URLs -->
       <section class="card" id="card-urls" aria-labelledby="card-urls-title">
         <div class="card-head">
@@ -348,15 +406,55 @@
               </div>
               <p id="daemon-error-text" class="callout-text mono"></p>
             </div>
+
+            <!-- AES key code 1 tip (shown for librespot when logs/errors mention it) -->
+            <div id="aes-key-tip" class="callout callout-amber hidden" role="status">
+              <div class="callout-head">
+                <span class="callout-title">Spotify refused the audio key on this server</span>
+                <span class="badge badge-amber">VPS TIP</span>
+              </div>
+              <p class="callout-text">Seeing <code>failed retrieving aes key with code 1</code> in the logs? That refusal is server-side and can’t be fixed by reconfiguring <code>go-librespot</code>. Use the <strong>Browser Audio Bridge</strong> card above (zero extra binaries), or switch <strong>Spotify Backend</strong> below to <strong>Spotify Soloist</strong>.</p>
+            </div>
           </div>
 
-          <form id="settings-form" class="form" novalidate>
+          <form id="settings-form" class="form" data-backend="librespot" novalidate>
             <div class="form-section-head">
               <h3>Bridge Settings</h3>
               <span id="settings-dirty-badge" class="badge badge-amber hidden">● Unsaved changes</span>
             </div>
 
-            <div class="field-grid">
+            <div class="field backend-field">
+              <label class="field-label" for="setting-spotify-backend">Spotify Backend</label>
+              <select id="setting-spotify-backend" class="input select">
+                <option value="librespot">go-librespot (Built-in Connect — best for residential IP)</option>
+                <option value="soloist">Spotify Soloist (Official Engine — headless VPS, no code 1)</option>
+              </select>
+              <p class="field-hint">Use <strong>go-librespot</strong> on residential IPs, or <strong>Spotify Soloist</strong> on a VPS where go-librespot fails with <code>aes key code 1</code>. The Browser Audio Bridge above works with either backend.</p>
+            </div>
+
+            <div id="soloist-fields" class="conditional-panel soloist-panel hidden" data-soloist-only>
+              <div class="field-grid">
+                <div class="field">
+                  <label class="field-label" for="setting-soloist-audio-device">PulseAudio / PipeWire Sink</label>
+                  <input id="setting-soloist-audio-device" class="input" type="text" maxlength="120" autocomplete="off" spellcheck="false" placeholder="gmod_radio_sink">
+                  <p class="field-hint">Null sink created by <code>./scripts/setup-soloist-vps.sh</code>; audio is captured from its <code>.monitor</code>.</p>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="setting-soloist-api-key">Soloist Developer API Key</label>
+                  <input id="setting-soloist-api-key" class="input" type="password" maxlength="240" autocomplete="new-password" spellcheck="false" placeholder="Paste Soloist developer API key">
+                  <p class="field-hint">From <a href="https://developer.spotify.com/documentation/soloist" target="_blank" rel="noopener">Spotify for Developers</a>. Leave blank to keep the stored key.</p>
+                </div>
+              </div>
+              <div class="callout callout-blue soloist-callout">
+                <div class="callout-head">
+                  <span class="callout-title">Spotify Soloist on a headless VPS</span>
+                  <span class="badge badge-blue">OFFICIAL ENGINE</span>
+                </div>
+                <p class="callout-text">Place the official <code>soloist</code> binary at <code>./bin/soloist</code> (and <code>chmod +x</code> it), then run <code>./scripts/setup-soloist-vps.sh</code> on a Debian/Ubuntu VPS to prepare PulseAudio and the <code>gmod_radio_sink</code> null sink. Paste your Soloist API key from Spotify for Developers above. <strong>Initial Connect pairing happens on your LAN</strong> — to move an existing pairing to a VPS, copy the <code>data/soloist</code> session folder to the server. Soloist builds expire after 90 days, so re-download when needed.</p>
+              </div>
+            </div>
+
+            <div class="field-grid" data-librespot-only>
               <div class="field">
                 <label class="field-label" for="station-name">Station Name</label>
                 <input id="station-name" class="input" type="text" maxlength="80" autocomplete="off" placeholder="GMod Spotify Bridge">
@@ -393,7 +491,7 @@
               </div>
             </div>
 
-            <div id="zeroconf-fields" class="conditional-panel hidden" data-auth-group="zeroconf">
+            <div id="zeroconf-fields" class="conditional-panel hidden" data-auth-group="zeroconf" data-librespot-only>
               <label class="toggle-row">
                 <span>
                   <span class="toggle-title">Enable Zeroconf Discovery</span>
@@ -410,7 +508,7 @@
               </label>
             </div>
 
-            <div id="interactive-fields" class="conditional-panel hidden" data-auth-group="interactive">
+            <div id="interactive-fields" class="conditional-panel hidden" data-auth-group="interactive" data-librespot-only>
               <div class="field">
                 <label class="field-label" for="interactive-callback-port">Interactive OAuth Callback Port</label>
                 <input id="interactive-callback-port" class="input" type="number" min="1" max="65535" step="1" inputmode="numeric" placeholder="8888">
@@ -418,7 +516,7 @@
               </div>
             </div>
 
-            <div id="token-fields" class="conditional-panel hidden" data-auth-group="spotify_token">
+            <div id="token-fields" class="conditional-panel hidden" data-auth-group="spotify_token" data-librespot-only>
               <div class="field-grid">
                 <div class="field">
                   <label class="field-label" for="spotify-token-username">Spotify Username</label>
@@ -433,7 +531,7 @@
             </div>
 
             <div class="field-grid">
-              <div class="field">
+              <div class="field" data-librespot-only>
                 <label class="field-label" for="spotify-bitrate">Spotify Audio Bitrate</label>
                 <select id="spotify-bitrate" class="input select">
                   <option value="96">96 kbps</option>
@@ -452,7 +550,7 @@
               </div>
             </div>
 
-            <div class="field-grid">
+            <div class="field-grid" data-librespot-only>
               <div class="field">
                 <label class="field-label" for="initial-volume">Initial Player Volume <span class="muted" id="initial-volume-value">—</span></label>
                 <input id="initial-volume" class="range" type="range" min="0" max="100" step="1" value="80">
@@ -464,7 +562,7 @@
               </div>
             </div>
 
-            <div class="toggle-list">
+            <div class="toggle-list" data-librespot-only>
               <label class="toggle-row">
                 <span>
                   <span class="toggle-title">Loudness Normalization</span>
@@ -593,6 +691,21 @@
             <span class="diag-detail" id="diag-librespot-detail">—</span>
           </div>
           <div class="diag-item">
+            <span class="diag-label">Spotify Soloist</span>
+            <span class="diag-status" id="diag-soloist-status">—</span>
+            <span class="diag-detail" id="diag-soloist-detail">—</span>
+          </div>
+          <div class="diag-item">
+            <span class="diag-label">Active Backend</span>
+            <span class="diag-status" id="diag-backend-status">—</span>
+            <span class="diag-detail" id="diag-backend-detail">—</span>
+          </div>
+          <div class="diag-item">
+            <span class="diag-label">Browser Ingest</span>
+            <span class="diag-status" id="diag-ingest-status">—</span>
+            <span class="diag-detail" id="diag-ingest-detail">—</span>
+          </div>
+          <div class="diag-item">
             <span class="diag-label">MP3 Encoder</span>
             <span class="diag-status" id="diag-encoder-status">—</span>
             <span class="diag-detail" id="diag-encoder-detail">—</span>
@@ -614,6 +727,8 @@
           <div class="log-filters" id="log-filters" role="tablist" aria-label="Filter logs">
             <button class="filter-pill active" type="button" data-log-filter="all" aria-pressed="true">All</button>
             <button class="filter-pill" type="button" data-log-filter="spotify" aria-pressed="false">Spotify</button>
+            <button class="filter-pill filter-soloist" type="button" data-log-filter="soloist" aria-pressed="false">Soloist</button>
+            <button class="filter-pill filter-ingest" type="button" data-log-filter="ingest" aria-pressed="false">Ingest</button>
             <button class="filter-pill" type="button" data-log-filter="ffmpeg" aria-pressed="false">FFmpeg</button>
             <button class="filter-pill" type="button" data-log-filter="app" aria-pressed="false">App</button>
           </div>

@@ -16,6 +16,77 @@ const DAEMON_STATUS_META = {
   stopped: { label: 'Stopped', cls: 'status-neutral' },
 };
 
+const INGEST_WS_PATH = '/api/admin/ingest';
+const INGEST_TARGET_RATE = 44100;
+const INGEST_CHUNK_FRAMES = 1764; // ~40ms at 44.1 kHz
+const INGEST_CHUNK_BYTES = INGEST_CHUNK_FRAMES * 4; // 7056 bytes: stereo s16le
+const INGEST_MAX_BUFFERED = 256 * 1024;
+const INGEST_WORKLET_CODE = `
+class PcmIngestProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.step = sampleRate / ${INGEST_TARGET_RATE};
+    this.phase = 0;
+    this.prevL = 0;
+    this.prevR = 0;
+    this.chunk = new ArrayBuffer(${INGEST_CHUNK_BYTES});
+    this.view = new Int16Array(this.chunk);
+    this.pos = 0;
+  }
+
+  pushSample(l, r) {
+    if (l > 1) l = 1;
+    else if (l < -1) l = -1;
+    if (r > 1) r = 1;
+    else if (r < -1) r = -1;
+    this.view[this.pos++] = Math.round(l * 32767);
+    this.view[this.pos++] = Math.round(r * 32767);
+    if (this.pos >= this.view.length) {
+      const out = this.chunk.slice(0);
+      this.port.postMessage(out, [out]);
+      this.pos = 0;
+    }
+  }
+
+  process(inputs) {
+    const input = inputs[0];
+    if (!input || input.length === 0) return true;
+    const left = input[0];
+    if (!left || left.length === 0) return true;
+    const right = input[1] || left;
+    const frames = left.length;
+    const limit = frames - 1;
+    while (this.phase < limit) {
+      const i0 = Math.floor(this.phase);
+      const frac = this.phase - i0;
+      let l0;
+      let r0;
+      let l1;
+      let r1;
+      if (i0 < 0) {
+        l0 = this.prevL;
+        r0 = this.prevR;
+        l1 = left[0];
+        r1 = right[0];
+      } else {
+        l0 = left[i0];
+        r0 = right[i0];
+        l1 = left[i0 + 1];
+        r1 = right[i0 + 1];
+      }
+      this.pushSample(l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac);
+      this.phase += this.step;
+    }
+    this.phase -= frames;
+    this.prevL = left[frames - 1];
+    this.prevR = right[frames - 1];
+    return true;
+  }
+}
+
+registerProcessor('pcm-ingest-processor', PcmIngestProcessor);
+`;
+
 /* --------------------------------------------------------------------------
    Runtime state
    -------------------------------------------------------------------------- */
@@ -54,6 +125,23 @@ let gainTimer = null;
 
 let currentTestToneOn = false;
 let previewOn = false;
+
+let ingestWs = null;
+let ingestStream = null;
+let ingestAudioTrack = null;
+let ingestAudioCtx = null;
+let ingestSourceNode = null;
+let ingestWorkletNode = null;
+let ingestWorkletUrl = null;
+let ingestFallbackNode = null;
+let ingestZeroGain = null;
+let ingestKeepaliveTimer = null;
+let ingestAudioSendReady = false;
+let ingestLocalActive = false;
+let ingestStarting = false;
+let ingestLocalStartedAt = 0;
+let ingestLocalBytesSent = 0;
+let ingestLocalLabel = '';
 
 let diagBaseUptime = 0;
 let diagBaseAt = Date.now();
@@ -307,6 +395,7 @@ function showAuthGate() {
   stopSecondTimer();
   stopLoop();
   stopPreview();
+  stopLocalIngest('');
   currentState = null;
   currentUrls = null;
   settingsDirty = false;
@@ -384,6 +473,7 @@ function applyStateSnapshot(state, urls) {
   syncSettings(state.settings || {});
   renderNowPlaying(state.playback || null, state);
   renderMixer(state);
+  renderIngest(state);
   renderDiagnostics(state.diagnostics || {});
   if (state.audioLevel) setLevelTarget(state.audioLevel);
 }
@@ -590,6 +680,7 @@ function renderSpotify(state) {
   const playback = state.playback || {};
   const settings = state.settings || {};
   const diagnostics = state.diagnostics || {};
+  const backend = settings.spotifyBackend === 'soloist' ? 'soloist' : 'librespot';
 
   const username = playback.username || '';
   const hasCreds = !!state.hasStoredCredentials;
@@ -600,9 +691,9 @@ function renderSpotify(state) {
   credsBadge.textContent = hasCreds ? 'Credentials stored' : 'Not linked';
   credsBadge.className = `badge ${hasCreds ? 'badge-accent' : 'badge-neutral'}`;
 
-  // Device pairing callout
+  // Device pairing callout (go-librespot only)
   const deviceAuth = state.deviceAuth;
-  const showDeviceAuth = !!(deviceAuth && settings.authMode === 'device_auth');
+  const showDeviceAuth = backend === 'librespot' && !!(deviceAuth && settings.authMode === 'device_auth');
   deviceAuthVisible = showDeviceAuth;
   $('device-auth-box').classList.toggle('hidden', !showDeviceAuth);
   if (showDeviceAuth) {
@@ -624,9 +715,9 @@ function renderSpotify(state) {
     deviceAuthExpiresAt = NaN;
   }
 
-  // Interactive OAuth callout
+  // Interactive OAuth callout (go-librespot only)
   const interactiveAuth = state.interactiveAuth;
-  const showInteractive = !!interactiveAuth;
+  const showInteractive = backend === 'librespot' && !!interactiveAuth;
   $('interactive-auth-box').classList.toggle('hidden', !showInteractive);
   if (showInteractive) {
     const link = $('interactive-auth-link');
@@ -645,7 +736,11 @@ function renderSpotify(state) {
   }
 
   // Zeroconf hint
-  const showZeroconf = settings.authMode === 'zeroconf' && !showDeviceAuth && !showInteractive;
+  const showZeroconf =
+    backend === 'librespot' &&
+    settings.authMode === 'zeroconf' &&
+    !showDeviceAuth &&
+    !showInteractive;
   $('zeroconf-hint').classList.toggle('hidden', !showZeroconf);
   if (showZeroconf) {
     setText('zeroconf-device-name', state.deviceName || settings.deviceName || 'GMod Bridge');
@@ -656,12 +751,50 @@ function renderSpotify(state) {
   if (typeof state.daemonError === 'string' && state.daemonError.trim()) {
     daemonErrorText = state.daemonError.trim();
   } else if (state.daemonState === 'missing_binary') {
-    daemonErrorText = (diagnostics.librespot && diagnostics.librespot.error)
-      || 'go-librespot binary is missing or not executable. Install it or set LIBRESPOT_PATH, then restart the daemon.';
+    if (backend === 'soloist') {
+      daemonErrorText = (diagnostics.soloist && diagnostics.soloist.error)
+        || 'Spotify Soloist binary is missing or not executable. Place the official soloist binary at ./bin/soloist (or set SOLOIST_PATH), then restart the Spotify daemon.';
+    } else {
+      daemonErrorText = (diagnostics.librespot && diagnostics.librespot.error)
+        || 'go-librespot binary is missing or not executable. Install it or set LIBRESPOT_PATH, then restart the daemon.';
+    }
   }
   const errorBox = $('daemon-error-box');
   errorBox.classList.toggle('hidden', !daemonErrorText);
   if (daemonErrorText) setText('daemon-error-text', daemonErrorText);
+
+  updateAesKeyTip();
+}
+
+function getSelectedBackend() {
+  const select = $('setting-spotify-backend');
+  if (select && (select.value === 'soloist' || select.value === 'librespot')) return select.value;
+  const settings = currentState && currentState.settings;
+  return settings && settings.spotifyBackend === 'soloist' ? 'soloist' : 'librespot';
+}
+
+function hasAesKeyError() {
+  const texts = [];
+  if (currentState) {
+    if (typeof currentState.daemonError === 'string') texts.push(currentState.daemonError);
+    const lib = currentState.diagnostics && currentState.diagnostics.librespot;
+    if (lib && typeof lib.error === 'string') texts.push(lib.error);
+  }
+  for (let i = logs.length - 1; i >= 0 && i >= logs.length - 80; i--) {
+    const entry = logs[i];
+    if (!entry || typeof entry.message !== 'string') continue;
+    if (entry.source === 'librespot' || entry.source === 'app' || entry.source === 'audio') {
+      texts.push(entry.message);
+    }
+  }
+  return texts.some((text) => /failed retrieving aes key|aes key[^\n]{0,80}code\s*1/i.test(text));
+}
+
+function updateAesKeyTip() {
+  const tip = $('aes-key-tip');
+  if (!tip) return;
+  const show = getSelectedBackend() === 'librespot' && hasAesKeyError();
+  tip.classList.toggle('hidden', !show);
 }
 
 function updateDeviceAuthCountdown() {
@@ -707,10 +840,35 @@ function updateInitialVolumeLabel() {
   setRangeFill(input, pct);
 }
 
+function updateSecretFieldHints(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return;
+  const hint = $('token-stored-hint');
+  if (hint) {
+    hint.textContent = snapshot.hasSpotifyAccessToken
+      ? 'A Spotify access token is already stored. Leave this blank to keep it.'
+      : 'No access token stored yet. Paste one to authenticate.';
+  }
+  const tokenInput = $('spotify-token-access-token');
+  if (tokenInput) {
+    tokenInput.placeholder = snapshot.hasSpotifyAccessToken
+      ? '•••••••••••• (stored — leave blank to keep)'
+      : 'Paste Spotify access token';
+  }
+  const soloistInput = $('setting-soloist-api-key');
+  if (soloistInput) {
+    soloistInput.placeholder = snapshot.hasSoloistApiKey
+      ? 'Saved (leave blank to keep)'
+      : 'Paste Soloist developer API key';
+  }
+}
+
 function populateSettingsForm(snapshot) {
   if (!snapshot) return;
   $('station-name').value = snapshot.stationName || '';
   $('device-name').value = snapshot.deviceName || '';
+  setSelectValue($('setting-spotify-backend'), snapshot.spotifyBackend === 'soloist' ? 'soloist' : 'librespot');
+  $('setting-soloist-audio-device').value = snapshot.soloistAudioDevice || 'gmod_radio_sink';
+  $('setting-soloist-api-key').value = '';
   setSelectValue($('device-type'), snapshot.deviceType || 'speaker');
   setSelectValue($('auth-mode'), snapshot.authMode || 'device_auth');
   $('zeroconf-enabled').checked = !!snapshot.zeroconfEnabled;
@@ -727,31 +885,20 @@ function populateSettingsForm(snapshot) {
   updateInitialVolumeLabel();
   $('crossfade-ms').value = snapshot.crossfadeDurationMs ?? 0;
   $('firewall-ports').checked = !!snapshot.preferFirewallFriendlyPorts;
-  updateAuthFields();
+  updateBackendFields();
 }
 
 function syncSettings(settingsSnapshot) {
   if (!settingsSnapshot || typeof settingsSnapshot !== 'object') return;
   settingsBaseline = { ...settingsSnapshot };
 
-  const hint = $('token-stored-hint');
-  if (hint) {
-    hint.textContent = settingsSnapshot.hasSpotifyAccessToken
-      ? 'A Spotify access token is already stored. Leave this blank to keep it.'
-      : 'No access token stored yet. Paste one to authenticate.';
-  }
-  const tokenInput = $('spotify-token-access-token');
-  if (tokenInput) {
-    tokenInput.placeholder = settingsSnapshot.hasSpotifyAccessToken
-      ? '•••••••••••• (stored — leave blank to keep)'
-      : 'Paste Spotify access token';
-  }
+  updateSecretFieldHints(settingsSnapshot);
 
   const formFocused = isSettingsFormFocused();
   if (!settingsDirty && !formFocused) {
     populateSettingsForm(settingsBaseline);
   } else {
-    updateAuthFields();
+    updateBackendFields();
   }
 }
 
@@ -762,10 +909,21 @@ function isSettingsFormFocused() {
 }
 
 function updateAuthFields() {
+  const librespot = getSelectedBackend() === 'librespot';
   const mode = $('auth-mode').value;
-  $('zeroconf-fields').classList.toggle('hidden', mode !== 'zeroconf');
-  $('interactive-fields').classList.toggle('hidden', mode !== 'interactive');
-  $('token-fields').classList.toggle('hidden', mode !== 'spotify_token');
+  $('zeroconf-fields').classList.toggle('hidden', !librespot || mode !== 'zeroconf');
+  $('interactive-fields').classList.toggle('hidden', !librespot || mode !== 'interactive');
+  $('token-fields').classList.toggle('hidden', !librespot || mode !== 'spotify_token');
+}
+
+function updateBackendFields() {
+  const backend = getSelectedBackend();
+  const form = $('settings-form');
+  if (form) form.dataset.backend = backend;
+  const soloistPanel = $('soloist-fields');
+  if (soloistPanel) soloistPanel.classList.toggle('hidden', backend !== 'soloist');
+  updateAuthFields();
+  updateAesKeyTip();
 }
 
 function setSettingsDirty(dirty) {
@@ -794,6 +952,7 @@ function onSettingsEdit(event) {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
   if (target.id === 'auth-mode') updateAuthFields();
+  if (target.id === 'setting-spotify-backend') updateBackendFields();
   if (target.id === 'initial-volume') updateInitialVolumeLabel();
   if (!settingsDirty) setSettingsDirty(true);
   editVersion++;
@@ -847,10 +1006,14 @@ function serializeSettingsForm() {
 
   const initialVolume = clamp(Math.round(Number($('initial-volume').value) || 0), 0, 100);
   const deviceType = $('device-type').value;
+  const spotifyBackend = $('setting-spotify-backend').value === 'soloist' ? 'soloist' : 'librespot';
+  const soloistAudioDevice = $('setting-soloist-audio-device').value.trim() || 'gmod_radio_sink';
   const payload = {
     stationName,
     deviceName,
     deviceType,
+    spotifyBackend,
+    soloistAudioDevice,
     authMode,
     zeroconfEnabled: $('zeroconf-enabled').checked,
     zeroconfPersistCredentials: $('zeroconf-persist').checked,
@@ -865,6 +1028,8 @@ function serializeSettingsForm() {
   };
   const accessToken = $('spotify-token-access-token').value.trim();
   if (accessToken) payload.spotifyTokenAccessToken = accessToken;
+  const soloistApiKey = $('setting-soloist-api-key').value.trim();
+  if (soloistApiKey) payload.soloistApiKey = soloistApiKey;
   return payload;
 }
 
@@ -876,6 +1041,7 @@ async function handleSaveSettings(event) {
 
   const versionAtSave = editVersion;
   const tokenInput = $('spotify-token-access-token');
+  const soloistKeyInput = $('setting-soloist-api-key');
   settingsSaving = true;
   const saveBtn = $('save-settings-btn');
   setButtonBusy(saveBtn, true, 'Saving…');
@@ -883,6 +1049,7 @@ async function handleSaveSettings(event) {
     await api('/api/admin/settings', { method: 'PATCH', body: payload });
     if (editVersion === versionAtSave) {
       if (tokenInput) tokenInput.value = '';
+      if (soloistKeyInput) soloistKeyInput.value = '';
       settingsDirty = false;
       setSettingsDirty(false);
     }
@@ -909,14 +1076,7 @@ function handleResetSettings() {
   settingsDirty = false;
   setSettingsDirty(false);
   populateSettingsForm(settingsBaseline);
-  if (settingsBaseline && typeof settingsBaseline === 'object') {
-    const hint = $('token-stored-hint');
-    if (hint) {
-      hint.textContent = settingsBaseline.hasSpotifyAccessToken
-        ? 'A Spotify access token is already stored. Leave this blank to keep it.'
-        : 'No access token stored yet. Paste one to authenticate.';
-    }
-  }
+  updateSecretFieldHints(settingsBaseline);
   toast('Unsaved changes discarded', 'info', 2200);
 }
 
@@ -1331,7 +1491,7 @@ function setLevelTarget(level) {
   const rawPeak = Number(level.peak);
   const peak = Number.isFinite(rawPeak) ? clamp(rawPeak, 0, 1) : 0;
   const peakDb = peak > 0.000001 ? clamp(20 * Math.log10(peak), -60, 0) : -60;
-  const source = ['spotify', 'test_tone', 'silence'].includes(level.source) ? level.source : 'silence';
+  const source = ['spotify', 'browser', 'test_tone', 'silence'].includes(level.source) ? level.source : 'silence';
   levelTarget = { db, peakDb, source, hasSignal: !!level.hasSignal };
   renderVuSource(source);
 }
@@ -1341,6 +1501,7 @@ function renderVuSource(source) {
   if (!badge) return;
   const map = {
     spotify: { label: 'SPOTIFY', cls: 'badge badge-accent' },
+    browser: { label: 'BROWSER', cls: 'badge badge-cyan' },
     test_tone: { label: 'TEST TONE', cls: 'badge badge-blue' },
     silence: { label: 'SILENCE', cls: 'badge badge-neutral' },
   };
@@ -1513,6 +1674,559 @@ function stopPreview() {
 }
 
 /* --------------------------------------------------------------------------
+   Card 0: Browser Audio Bridge (tab capture -> PCM s16le over WebSocket)
+   -------------------------------------------------------------------------- */
+
+function createFallbackPcmNode(ctx, sendPcm) {
+  const processor = ctx.createScriptProcessor(2048, 2, 2);
+  const step = ctx.sampleRate / INGEST_TARGET_RATE;
+  let phase = 0;
+  let prevL = 0;
+  let prevR = 0;
+  const out = new ArrayBuffer(INGEST_CHUNK_BYTES);
+  const view = new Int16Array(out);
+  let pos = 0;
+
+  const pushSample = (l, r) => {
+    if (l > 1) l = 1;
+    else if (l < -1) l = -1;
+    if (r > 1) r = 1;
+    else if (r < -1) r = -1;
+    view[pos++] = Math.round(l * 32767);
+    view[pos++] = Math.round(r * 32767);
+    if (pos >= view.length) {
+      sendPcm(out.slice(0));
+      pos = 0;
+    }
+  };
+
+  processor.onaudioprocess = (event) => {
+    const output = event.outputBuffer;
+    if (output) {
+      for (let ch = 0; ch < output.numberOfChannels; ch++) {
+        try { output.getChannelData(ch).fill(0); } catch { /* ignore */ }
+      }
+    }
+    const input = event.inputBuffer;
+    if (!input || input.numberOfChannels === 0) return;
+    const left = input.getChannelData(0);
+    if (!left || left.length === 0) return;
+    const right = input.numberOfChannels > 1 ? input.getChannelData(1) : left;
+    const frames = left.length;
+    const limit = frames - 1;
+    while (phase < limit) {
+      const i0 = Math.floor(phase);
+      const frac = phase - i0;
+      let l0;
+      let r0;
+      let l1;
+      let r1;
+      if (i0 < 0) {
+        l0 = prevL;
+        r0 = prevR;
+        l1 = left[0];
+        r1 = right[0];
+      } else {
+        l0 = left[i0];
+        r0 = right[i0];
+        l1 = left[i0 + 1];
+        r1 = right[i0 + 1];
+      }
+      pushSample(l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac);
+      phase += step;
+    }
+    phase -= frames;
+    prevL = left[frames - 1];
+    prevR = right[frames - 1];
+  };
+
+  return processor;
+}
+
+async function createIngestWorkletNode(ctx, sendPcm) {
+  if (
+    !ctx.audioWorklet ||
+    typeof ctx.audioWorklet.addModule !== 'function' ||
+    typeof AudioWorkletNode !== 'function'
+  ) {
+    throw new Error('AudioWorklet unavailable');
+  }
+  const blob = new Blob([INGEST_WORKLET_CODE], { type: 'application/javascript' });
+  const url = URL.createObjectURL(blob);
+  try {
+    await ctx.audioWorklet.addModule(url);
+    const node = new AudioWorkletNode(ctx, 'pcm-ingest-processor', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+      channelCount: 2,
+      channelCountMode: 'explicit',
+      channelInterpretation: 'speakers',
+    });
+    node.port.onmessage = (event) => {
+      if (event.data instanceof ArrayBuffer) sendPcm(event.data);
+    };
+    return { node, url };
+  } catch (err) {
+    try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function stopIngestKeepalive() {
+  if (ingestKeepaliveTimer) {
+    window.clearInterval(ingestKeepaliveTimer);
+    ingestKeepaliveTimer = null;
+  }
+}
+
+function startIngestKeepalive(ws) {
+  stopIngestKeepalive();
+  ingestKeepaliveTimer = window.setInterval(() => {
+    if (ingestWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+    } catch { /* ignore */ }
+  }, 20000);
+}
+
+function cleanupLocalIngest() {
+  stopIngestKeepalive();
+  ingestAudioSendReady = false;
+
+  if (ingestAudioTrack) {
+    try { ingestAudioTrack.onended = null; } catch { /* ignore */ }
+    ingestAudioTrack = null;
+  }
+
+  const ws = ingestWs;
+  ingestWs = null;
+  if (ws) {
+    ws.onopen = null;
+    ws.onclose = null;
+    ws.onerror = null;
+    ws.onmessage = null;
+    try { ws.close(1000, 'Broadcast stopped'); } catch { /* ignore */ }
+  }
+
+  const workletNode = ingestWorkletNode;
+  ingestWorkletNode = null;
+  if (workletNode) {
+    try { workletNode.port.onmessage = null; } catch { /* ignore */ }
+    try { workletNode.disconnect(); } catch { /* ignore */ }
+  }
+
+  const fallbackNode = ingestFallbackNode;
+  ingestFallbackNode = null;
+  if (fallbackNode) {
+    try { fallbackNode.onaudioprocess = null; } catch { /* ignore */ }
+    try { fallbackNode.disconnect(); } catch { /* ignore */ }
+  }
+
+  const sourceNode = ingestSourceNode;
+  ingestSourceNode = null;
+  if (sourceNode) {
+    try { sourceNode.disconnect(); } catch { /* ignore */ }
+  }
+
+  const zeroGain = ingestZeroGain;
+  ingestZeroGain = null;
+  if (zeroGain) {
+    try { zeroGain.disconnect(); } catch { /* ignore */ }
+  }
+
+  if (ingestWorkletUrl) {
+    try { URL.revokeObjectURL(ingestWorkletUrl); } catch { /* ignore */ }
+    ingestWorkletUrl = null;
+  }
+
+  const ctx = ingestAudioCtx;
+  ingestAudioCtx = null;
+  if (ctx) {
+    try {
+      const closing = ctx.close();
+      if (closing && typeof closing.catch === 'function') closing.catch(() => {});
+    } catch { /* ignore */ }
+  }
+
+  const stream = ingestStream;
+  ingestStream = null;
+  if (stream) {
+    try { stream.getTracks().forEach((track) => track.stop()); } catch { /* ignore */ }
+  }
+
+  ingestLocalActive = false;
+  ingestStarting = false;
+  ingestLocalStartedAt = 0;
+  ingestLocalBytesSent = 0;
+}
+
+function markServerIngestInactive() {
+  if (currentState && currentState.browserIngest && currentState.browserIngest.active) {
+    currentState.browserIngest.active = false;
+    currentState.browserIngest.connectedAt = null;
+  }
+  if (currentState && currentState.diagnostics) {
+    currentState.diagnostics.browserIngestActive = false;
+  }
+}
+
+function stopLocalIngest(message) {
+  const hadSession = ingestLocalActive || ingestStarting || Boolean(ingestWs);
+  const hadLocalServerSession = ingestLocalActive || Boolean(ingestWs);
+  cleanupLocalIngest();
+  if (hadLocalServerSession) markServerIngestInactive();
+  if (hadSession && message) toast(message, 'info', 2800);
+  renderIngest(currentState);
+}
+
+function handleIngestSocketClosed(ws, event) {
+  if (ingestWs !== ws) return;
+  const wasActive = ingestLocalActive;
+  const reason = event && typeof event.reason === 'string' ? event.reason : '';
+  const code = event && typeof event.code === 'number' ? event.code : 0;
+  const replaced = code === 4000 || /replaced/i.test(reason);
+  cleanupLocalIngest();
+  if (wasActive && !replaced) markServerIngestInactive();
+  if (wasActive) {
+    if (code === 4000 || /replaced/i.test(reason)) {
+      toast('Another browser session took over the broadcast', 'info', 3600);
+    } else if (/stopped by admin/i.test(reason)) {
+      toast('Browser broadcast stopped by admin', 'info', 3200);
+    } else if (code === 1000) {
+      toast('Browser broadcast stopped', 'info', 2800);
+    } else {
+      toast('Browser broadcast connection closed', 'error', 3400);
+    }
+  }
+  renderIngest(currentState);
+}
+
+function updateIngestTimer() {
+  const state = currentState || {};
+  const serverIngest = state.browserIngest && typeof state.browserIngest === 'object'
+    ? state.browserIngest
+    : {};
+  const serverActive = Boolean(serverIngest.active);
+
+  let elapsed = 0;
+  let bytes = 0;
+  if (ingestLocalActive) {
+    elapsed = ingestLocalStartedAt > 0 ? Math.max(0, Date.now() - ingestLocalStartedAt) : 0;
+    bytes = ingestLocalBytesSent || 0;
+  } else if (serverActive) {
+    const startedAt = connectedAtMs(serverIngest.connectedAt);
+    elapsed = Math.max(0, Date.now() - startedAt);
+    bytes = Math.max(0, Number(serverIngest.bytesReceived) || 0);
+  }
+  setText('ingest-elapsed', formatDurationLong(elapsed));
+  setText('ingest-bytes', formatBytes(bytes));
+}
+
+function renderIngest(state) {
+  const s = state && typeof state === 'object' ? state : {};
+  const bi = s.browserIngest && typeof s.browserIngest === 'object' ? s.browserIngest : {};
+  const serverActive = Boolean(bi.active);
+  const localActive = ingestLocalActive;
+  const active = localActive || serverActive;
+
+  const badge = $('ingest-status-badge');
+  if (badge) {
+    badge.textContent = active ? '● BROADCASTING LIVE' : 'IDLE';
+    badge.className = `badge ${active ? 'badge-accent ingest-live-badge' : 'badge-neutral'}`;
+  }
+
+  const note = $('ingest-session-note');
+  if (note) {
+    if (localActive) note.textContent = 'This browser is broadcasting';
+    else if (serverActive) note.textContent = 'Another browser session is broadcasting';
+    else note.textContent = 'No active browser broadcast';
+  }
+
+  const toggleBtn = $('ingest-toggle-btn');
+  if (toggleBtn) {
+    toggleBtn.textContent = ingestStarting
+      ? 'Starting…'
+      : localActive
+        ? 'Stop Broadcast'
+        : 'Broadcast Browser Tab';
+    toggleBtn.disabled = ingestStarting;
+    toggleBtn.classList.toggle('btn-primary', !localActive);
+    toggleBtn.classList.toggle('btn-danger', localActive);
+    toggleBtn.setAttribute('aria-pressed', localActive ? 'true' : 'false');
+  }
+
+  const forceBtn = $('ingest-force-stop-btn');
+  if (forceBtn) {
+    const showForce = serverActive && !localActive && !ingestStarting;
+    forceBtn.classList.toggle('hidden', !showForce);
+  }
+
+  const sourceLabel = $('ingest-source-label');
+  if (sourceLabel) {
+    let labelText = 'No tab captured';
+    if (localActive) {
+      labelText = `Capturing: ${ingestLocalLabel || bi.label || 'Browser Tab Audio'}`;
+    } else if (serverActive) {
+      labelText = `Server source: ${bi.label || 'Browser Tab Audio'}`;
+    }
+    sourceLabel.textContent = labelText;
+  }
+
+  const titleInput = $('ingest-meta-title');
+  const artistInput = $('ingest-meta-artist');
+  const metaBtn = $('ingest-meta-btn');
+  const metaEnabled = Boolean(localActive && ingestWs && ingestWs.readyState === WebSocket.OPEN);
+  if (titleInput && artistInput && metaBtn) {
+    titleInput.disabled = !metaEnabled;
+    artistInput.disabled = !metaEnabled;
+    metaBtn.disabled = !metaEnabled;
+    if (!localActive && serverActive) {
+      if (document.activeElement !== titleInput) titleInput.value = bi.title || '';
+      if (document.activeElement !== artistInput) artistInput.value = bi.artist || '';
+    }
+  }
+
+  updateIngestTimer();
+}
+
+async function startIngest() {
+  if (ingestStarting || ingestLocalActive || ingestWs) return;
+
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+    const host = location.hostname;
+    const localHost = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+    const secure = location.protocol === 'https:' || localHost || window.isSecureContext === true;
+    toast(
+      secure
+        ? 'Tab audio capture is not supported in this browser — use Chrome or Edge.'
+        : 'Tab audio capture needs HTTPS (or localhost). Open this admin panel over HTTPS in Chrome or Edge.',
+      'error',
+      5200,
+    );
+    return;
+  }
+
+  ingestStarting = true;
+  renderIngest(currentState);
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 2,
+        sampleRate: INGEST_TARGET_RATE,
+      },
+    });
+  } catch (err) {
+    ingestStarting = false;
+    renderIngest(currentState);
+    const name = err && err.name;
+    if (name === 'NotAllowedError' || name === 'AbortError') {
+      toast('Tab capture cancelled', 'info', 2600);
+    } else {
+      toast(
+        `Could not start tab capture: ${err && err.message ? err.message : 'permission denied'}`,
+        'error',
+        4400,
+      );
+    }
+    return;
+  }
+
+  const audioTracks = stream.getAudioTracks ? stream.getAudioTracks() : [];
+  if (!audioTracks || audioTracks.length === 0) {
+    try { stream.getTracks().forEach((track) => track.stop()); } catch { /* ignore */ }
+    ingestStarting = false;
+    renderIngest(currentState);
+    toast("No audio track shared — pick a browser tab and check 'Share tab audio'.", 'error', 5200);
+    return;
+  }
+
+  // Stop every video track right away so zero video CPU / bandwidth is used.
+  try { stream.getVideoTracks().forEach((track) => track.stop()); } catch { /* ignore */ }
+
+  ingestStream = stream;
+  const audioTrack = audioTracks[0];
+  ingestAudioTrack = audioTrack;
+  const capturedLabel = (audioTrack.label || '').trim() || 'Browser Tab Audio';
+  ingestLocalLabel = capturedLabel;
+
+  const titleInput = $('ingest-meta-title');
+  const artistInput = $('ingest-meta-artist');
+  if (titleInput && !titleInput.value.trim()) titleInput.value = capturedLabel;
+
+  audioTrack.onended = () => {
+    if (ingestAudioTrack !== audioTrack) return;
+    stopLocalIngest('Tab audio sharing ended — broadcast stopped');
+  };
+
+  try {
+    const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+    if (typeof AudioContextCtor !== 'function') {
+      throw new Error('Web Audio is not available in this browser.');
+    }
+    let ctx;
+    try {
+      ctx = new AudioContextCtor({ sampleRate: INGEST_TARGET_RATE });
+    } catch {
+      ctx = new AudioContextCtor();
+    }
+    ingestAudioCtx = ctx;
+    if (ctx.state === 'suspended') {
+      try { await ctx.resume(); } catch { /* ignore */ }
+    }
+
+    const zeroGain = ctx.createGain();
+    zeroGain.gain.value = 0;
+    zeroGain.connect(ctx.destination);
+    ingestZeroGain = zeroGain;
+
+    const sourceNode = ctx.createMediaStreamSource(new MediaStream([audioTrack]));
+    ingestSourceNode = sourceNode;
+
+    const wsUrl = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${INGEST_WS_PATH}`;
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch {
+      throw new Error('Could not open the ingest WebSocket.');
+    }
+    ws.binaryType = 'arraybuffer';
+    ingestWs = ws;
+
+    const sendPcm = (buffer) => {
+      if (ingestWs !== ws || !ingestAudioSendReady) return;
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (ws.bufferedAmount > INGEST_MAX_BUFFERED) return;
+      try {
+        ws.send(buffer);
+        ingestLocalBytesSent += buffer.byteLength;
+      } catch { /* ignore */ }
+    };
+
+    let workletReady = false;
+    try {
+      const worklet = await createIngestWorkletNode(ctx, sendPcm);
+      ingestWorkletNode = worklet.node;
+      ingestWorkletUrl = worklet.url;
+      sourceNode.connect(worklet.node);
+      worklet.node.connect(zeroGain);
+      workletReady = true;
+    } catch {
+      workletReady = false;
+    }
+    if (!workletReady) {
+      const fallbackNode = createFallbackPcmNode(ctx, sendPcm);
+      ingestFallbackNode = fallbackNode;
+      sourceNode.connect(fallbackNode);
+      fallbackNode.connect(zeroGain);
+    }
+
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      ws.onopen = () => {
+        if (ingestWs !== ws) {
+          if (!settled) {
+            settled = true;
+            reject(new Error('Broadcast was cancelled.'));
+          }
+          return;
+        }
+        try {
+          const title = titleInput ? titleInput.value.trim() : '';
+          const artist = artistInput ? artistInput.value.trim() : '';
+          ws.send(JSON.stringify({ type: 'meta', label: capturedLabel, title, artist }));
+        } catch { /* ignore */ }
+        ingestLocalActive = true;
+        ingestStarting = false;
+        ingestLocalStartedAt = Date.now();
+        ingestLocalBytesSent = 0;
+        ingestAudioSendReady = true;
+        startIngestKeepalive(ws);
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+        renderIngest(currentState);
+        toast('Broadcasting browser tab audio', 'success', 2800);
+      };
+      ws.onerror = () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('Could not connect to the ingest WebSocket.'));
+        }
+      };
+      ws.onclose = (event) => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('Ingest connection closed before broadcasting started.'));
+          return;
+        }
+        handleIngestSocketClosed(ws, event);
+      };
+    });
+  } catch (err) {
+    cleanupLocalIngest();
+    ingestStarting = false;
+    renderIngest(currentState);
+    toast(err && err.message ? err.message : 'Could not start the browser broadcast.', 'error', 4600);
+  }
+}
+
+function handleIngestToggle() {
+  if (ingestStarting) return;
+  if (ingestLocalActive || ingestWs) {
+    stopLocalIngest('Browser broadcast stopped');
+    return;
+  }
+  startIngest();
+}
+
+function handleIngestMetaUpdate() {
+  const ws = ingestWs;
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    toast('Start a browser broadcast in this browser to update the display', 'error', 3000);
+    return;
+  }
+  const titleInput = $('ingest-meta-title');
+  const artistInput = $('ingest-meta-artist');
+  const title = titleInput ? titleInput.value.trim() : '';
+  const artist = artistInput ? artistInput.value.trim() : '';
+  try {
+    ws.send(JSON.stringify({ type: 'meta', title, artist }));
+    toast('Display metadata updated', 'success', 2200);
+  } catch {
+    toast('Could not send display update', 'error', 3000);
+  }
+}
+
+async function handleIngestForceStop() {
+  const button = $('ingest-force-stop-btn');
+  if (pendingButtons.has(button)) return;
+  setButtonBusy(button, true, 'Stopping…');
+  try {
+    await api('/api/admin/ingest/stop', { method: 'POST' });
+    markServerIngestInactive();
+    toast('Remote browser broadcast stopped', 'success', 2600);
+    try {
+      await loadState();
+    } catch { /* SSE will refresh shortly */ }
+  } catch (err) {
+    if (!(err instanceof ApiError && err.status === 401)) {
+      toast(err && err.message ? err.message : 'Failed to stop remote broadcast', 'error');
+    }
+  } finally {
+    setButtonBusy(button, false);
+    renderIngest(currentState);
+  }
+}
+
+/* --------------------------------------------------------------------------
    Card 5: Diagnostics + live logs
    -------------------------------------------------------------------------- */
 
@@ -1546,6 +2260,41 @@ function renderDiagnostics(diag) {
     setText('diag-librespot-detail', librespot.error || librespot.path || 'go-librespot not found');
   }
 
+  const soloist = diag.soloist || {};
+  if (soloist.available) {
+    setText('diag-soloist-status', soloist.version || 'Available');
+    applyStatusClass($('diag-soloist-status'), 'ok');
+    setText('diag-soloist-detail', soloist.path || 'Spotify Soloist ready');
+  } else {
+    setText('diag-soloist-status', 'Missing');
+    applyStatusClass($('diag-soloist-status'), 'bad');
+    setText('diag-soloist-detail', soloist.error || soloist.path || 'Place the official soloist binary at ./bin/soloist');
+  }
+
+  const activeBackend = diag.activeBackend === 'soloist' ? 'soloist' : 'librespot';
+  if (activeBackend === 'soloist') {
+    setText('diag-backend-status', 'Spotify Soloist');
+    applyStatusClass($('diag-backend-status'), 'ok');
+    setText('diag-backend-detail', 'Official Spotify engine (headless)');
+  } else {
+    setText('diag-backend-status', 'go-librespot');
+    applyStatusClass($('diag-backend-status'), 'ok');
+    setText('diag-backend-detail', 'Built-in Spotify Connect daemon');
+  }
+
+  const ingestActive = Boolean(diag.browserIngestActive);
+  if (ingestActive) {
+    setText('diag-ingest-status', 'Broadcasting');
+    applyStatusClass($('diag-ingest-status'), 'ok');
+    const ingest = (currentState && currentState.browserIngest) || {};
+    const labelText = typeof ingest.label === 'string' && ingest.label.trim() ? ingest.label.trim() : 'Browser tab audio';
+    setText('diag-ingest-detail', `${labelText} · ${formatBytes(ingest.bytesReceived || 0)} received`);
+  } else {
+    setText('diag-ingest-status', 'Idle');
+    applyStatusClass($('diag-ingest-status'), '');
+    setText('diag-ingest-detail', 'No browser tab feeding the stream');
+  }
+
   if (diag.encoderRunning) {
     setText('diag-encoder-status', 'Running');
     applyStatusClass($('diag-encoder-status'), 'ok');
@@ -1573,7 +2322,14 @@ function renderDiagnostics(diag) {
 }
 
 function logSourceLabel(source) {
-  const map = { app: 'APP', librespot: 'SPOTIFY', ffmpeg: 'FFMPEG', audio: 'AUDIO' };
+  const map = {
+    app: 'APP',
+    librespot: 'SPOTIFY',
+    soloist: 'SOLOIST',
+    ingest: 'INGEST',
+    ffmpeg: 'FFMPEG',
+    audio: 'AUDIO',
+  };
   return map[source] || String(source || 'LOG').toUpperCase();
 }
 
@@ -1581,14 +2337,17 @@ function logMatchesFilter(entry) {
   if (logFilter === 'all') return true;
   const source = entry.source || 'app';
   if (logFilter === 'spotify') return source === 'librespot';
+  if (logFilter === 'soloist') return source === 'soloist';
+  if (logFilter === 'ingest') return source === 'ingest';
   if (logFilter === 'ffmpeg') return source === 'ffmpeg';
-  if (logFilter === 'app') return source !== 'librespot' && source !== 'ffmpeg';
+  if (logFilter === 'app') return !['librespot', 'soloist', 'ingest', 'ffmpeg'].includes(source);
   return true;
 }
 
 function createLogLine(entry) {
   const level = ['info', 'warn', 'error'].includes(entry.level) ? entry.level : 'info';
-  const source = ['app', 'librespot', 'ffmpeg', 'audio'].includes(entry.source) ? entry.source : 'app';
+  const allowedSources = ['app', 'librespot', 'soloist', 'ingest', 'ffmpeg', 'audio'];
+  const source = allowedSources.includes(entry.source) ? entry.source : 'app';
   const line = makeEl('div', `log-line lvl-${level}`);
   const time = makeEl('span', 'log-time', formatClock(entry.timestamp));
   const src = makeEl('span', `log-source src-${source}`, logSourceLabel(source));
@@ -1616,6 +2375,9 @@ function appendLog(entry) {
   if (!entry || typeof entry !== 'object') return;
   logs.push(entry);
   if (logs.length > MAX_LOGS) logs.splice(0, logs.length - MAX_LOGS);
+  if (typeof entry.message === 'string' && /aes key|code\s*1/i.test(entry.message)) {
+    updateAesKeyTip();
+  }
 
   const consoleNode = $('log-console');
   if (!consoleNode) return;
@@ -1630,7 +2392,7 @@ function appendLog(entry) {
 }
 
 function setLogFilter(filter) {
-  if (!['all', 'spotify', 'ffmpeg', 'app'].includes(filter)) return;
+  if (!['all', 'spotify', 'soloist', 'ingest', 'ffmpeg', 'app'].includes(filter)) return;
   logFilter = filter;
   const buttons = $('log-filters').querySelectorAll('.filter-pill');
   for (const btn of buttons) {
@@ -1650,6 +2412,7 @@ function startSecondTimer() {
   secondTimer = window.setInterval(() => {
     updateDeviceAuthCountdown();
     updateListenerDurations();
+    updateIngestTimer();
     if (currentState && currentState.diagnostics) {
       const elapsed = (Date.now() - diagBaseAt) / 1000;
       setText('diag-uptime', formatUptime(diagBaseUptime + Math.max(0, elapsed)));
@@ -1890,6 +2653,19 @@ function setupEventListeners() {
     $('now-playing-cover-placeholder').classList.remove('hidden');
   });
 
+  // Browser Audio Bridge
+  $('ingest-toggle-btn').addEventListener('click', handleIngestToggle);
+  $('ingest-force-stop-btn').addEventListener('click', handleIngestForceStop);
+  $('ingest-meta-btn').addEventListener('click', handleIngestMetaUpdate);
+  for (const inputId of ['ingest-meta-title', 'ingest-meta-artist']) {
+    $(inputId).addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        handleIngestMetaUpdate();
+      }
+    });
+  }
+
   // Log filters
   for (const btn of $('log-filters').querySelectorAll('.filter-pill')) {
     btn.addEventListener('click', () => setLogFilter(btn.dataset.logFilter));
@@ -1900,6 +2676,7 @@ function setupEventListeners() {
     if (event.persisted) return;
     closeSSE();
     stopPreview();
+    stopLocalIngest('');
   });
 }
 

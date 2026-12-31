@@ -54,6 +54,60 @@ analysis of Media Player Redux compatibility, ICY/HTTP wire format, and reverse 
 
 ---
 
+## Audio Sources (3 Ways to Feed Spotify)
+
+All three options feed the **same** `/stream.pls` / `/stream.m3u` / `/stream.mp3` pipeline, so
+Garry's Mod never needs to know which one you chose.
+
+### 1. Browser Audio Bridge (Fastest on VPS — immune to `aes key code 1`)
+
+Use a browser you already have — **no extra binaries, no Spotify developer keys**.
+
+1. Open [`open.spotify.com`](https://open.spotify.com) in **Chrome or Edge** and log in
+   (Spotify Web Player natively shows up as **"Web Player (Chrome)"** in Spotify Connect).
+2. Open `/admin` and click **Broadcast Browser Tab**.
+3. In the picker, select the **Spotify tab** and make sure **Share tab audio** is checked.
+4. The browser streams live PCM over WebSocket to `/api/admin/ingest`, which feeds the
+   encoder and appears on `/stream.pls` immediately.
+
+Works on any VPS (ARM64 or x86_64) with zero extra binaries. Keep the tab open and playing;
+closing the tab or stopping the share ends the audio source (the stream falls back to
+silence/test tone, so the GMod radio stays connected).
+
+### 2. Official Spotify Soloist (`spotify/soloist`) — 100% Headless VPS
+
+Spotify's official playback engine — **no `code 1` errors, supports Jam & Lossless**.
+Requires a Spotify Premium account and a Soloist developer API key.
+
+1. Download the official `soloist` binary for your architecture (`arm64` or `x64`) from the
+   [Spotify for Developers Soloist getting-started guide](https://developer.spotify.com/documentation/soloist/tutorials/getting-started)
+   and place it at `./bin/soloist` (or set `SOLOIST_PATH`).
+2. On Debian/Ubuntu VPSes, run the headless audio helper (ARM64 and x86_64 supported):
+   ```bash
+   ./scripts/setup-soloist-vps.sh
+   ```
+   It installs PulseAudio if needed, starts a user daemon, loads the persistent
+   `gmod_radio_sink` null sink, and verifies `gmod_radio_sink.monitor` for capture.
+3. In `/admin`, switch **Backend** to **Spotify Soloist** and paste your Soloist API key
+   (or run `echo "$KEY" | ./bin/soloist setup-api-key --data-dir ./data/soloist`).
+4. **Notes:** Soloist builds expire after **90 days** (re-download when needed), and the
+   **initial account pairing must be done from a LAN/local browser session**. To move an
+   existing pairing to a VPS, copy the Soloist data directory (default `./data/soloist`,
+   e.g. a paired session from your LAN machine) to the server.
+
+See `SOLOIST_*` in [Environment Variables](#environment-variables) for tuning the backend.
+
+### 3. `go-librespot` (Built-in default)
+
+Works great on residential IPs and eligible accounts — it is the default Connect speaker and
+needs no browser or developer keys. However, Spotify can refuse to hand over the audio
+decryption key on **cloud VPS IPs** and some **newer accounts**, which shows up in the logs as
+`failed retrieving aes key with code 1`. That refusal is server-side and cannot be fixed by
+reconfiguring `go-librespot` — use **Option 1 (Browser Audio Bridge)** or **Option 2
+(Spotify Soloist)** above instead.
+
+---
+
 ## Quick Start
 
 ### Option 1: Docker Compose (Recommended for VPS / Hosting)
@@ -210,6 +264,11 @@ ones listed in `docker-compose.yml`).
 | `LIBRESPOT_API_PORT` | `3678` | Port of go-librespot's internal HTTP API |
 | `LIBRESPOT_EXTERNAL` | `false` | Set `true` if you run go-librespot yourself instead of letting the app manage it |
 | `LIBRESPOT_FIFO_PATH` | `DATA_DIR/spotify.fifo` | Override the PCM FIFO path |
+| `SOLOIST_PATH` | auto-detect | Path to the official Spotify `soloist` binary. Auto-detects `./bin/soloist`, then `soloist` on `PATH` |
+| `SOLOIST_WS_HOST` | `127.0.0.1` | Bind address of Soloist's internal WebSocket API |
+| `SOLOIST_WS_PORT` | `9090` | Port of Soloist's internal WebSocket API |
+| `SOLOIST_EXTERNAL` | `false` | Set `true` if you run Soloist yourself instead of letting the app manage it |
+| `SOLOIST_AUDIO_CAPTURE` | `auto` | Audio capture mode for Soloist on headless Linux PulseAudio/PipeWire: `auto`, `parec`, or `disabled` |
 
 ---
 
@@ -224,6 +283,7 @@ ones listed in `docker-compose.yml`).
 | `GET /stream.m3u` | Alternative M3U playlist pointing at `/stream.mp3` |
 | `GET /health` | Health check JSON (`ok`, uptime, encoder/daemon/listener state) |
 | `GET /api/public/state`, `/api/public/events` | Public state snapshot and SSE stream |
+| `WS /api/admin/ingest` | Protected WebSocket ingest for the **Broadcast Browser Tab** audio bridge (live PCM from browser tab capture) |
 | `/api/admin/*` | Protected admin API (state, settings, playback, pairing, mixer, logs) |
 
 ---

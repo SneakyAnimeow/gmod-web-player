@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BrowserIngestServer } from './audio/browserIngest.js';
 import { Mp3Encoder } from './audio/encoder.js';
 import { PcmPacer } from './audio/pcmPacer.js';
 import { StreamHub } from './audio/streamHub.js';
@@ -11,7 +12,7 @@ import { buildAdminSnapshot, buildPublicSnapshot, createHttpServer } from './ser
 import type { AppServerDeps } from './server/httpServer.js';
 import { buildGmodUrls, formatNowPlayingTitle } from './server/playlists.js';
 import { SseHub } from './server/sseHub.js';
-import { LibrespotManager } from './spotify/librespotManager.js';
+import { SpotifyController } from './spotify/spotifyController.js';
 import type { AudioLevel, BinaryStatus, EnvConfig, LogEntry } from './types.js';
 
 export interface RunningApp {
@@ -66,6 +67,7 @@ export async function startApp(overrides?: Partial<EnvConfig>): Promise<RunningA
   fs.mkdirSync(path.dirname(env.fifoPath), { recursive: true });
   fs.mkdirSync(env.dataDir, { recursive: true });
   fs.mkdirSync(env.librespotConfigDir, { recursive: true });
+  fs.mkdirSync(env.soloistDataDir, { recursive: true });
 
   const settingsStore = new SettingsStore(env.dataDir);
   const settings = settingsStore.load();
@@ -88,7 +90,8 @@ export async function startApp(overrides?: Partial<EnvConfig>): Promise<RunningA
     stationName: settings.stationName,
     mp3Bitrate: settings.mp3Bitrate,
   });
-  const librespot = new LibrespotManager(env, settings);
+  const spotify = new SpotifyController(env, settings);
+  const browserIngest = new BrowserIngestServer({ auth, pacer });
   const sseHub = new SseHub();
 
   const logs: LogEntry[] = [];
@@ -151,7 +154,8 @@ export async function startApp(overrides?: Partial<EnvConfig>): Promise<RunningA
     pacer,
     encoder,
     streamHub,
-    librespot,
+    spotify,
+    browserIngest,
     sseHub,
     publicDir: resolvePublicDir(),
     startedAt,
@@ -165,7 +169,8 @@ export async function startApp(overrides?: Partial<EnvConfig>): Promise<RunningA
     const currentSettings = settingsStore.get();
     const title = formatNowPlayingTitle(
       currentSettings.stationName,
-      librespot.getPlaybackState(),
+      spotify.getPlaybackState(),
+      browserIngest.getStatus(),
     );
     streamHub.setStreamTitle(title);
   };
@@ -195,22 +200,31 @@ export async function startApp(overrides?: Partial<EnvConfig>): Promise<RunningA
     broadcastState();
   });
 
-  librespot.on('state', () => {
+  spotify.on('state', () => {
     updateStreamTitle();
     broadcastState();
   });
-  librespot.on('playbackEvent', (evt: unknown) => {
+  spotify.on('playbackEvent', (evt: unknown) => {
     if (evt === 'paused' || evt === 'stopped' || evt === 'seek' || evt === 'inactive') {
       pacer.flushFifo();
     }
   });
-  librespot.on('log', (level: unknown, message: unknown) => {
-    addLog('librespot', normalizeLogLevel(level), String(message ?? ''));
+  spotify.on('log', (source: LogEntry['source'], level: unknown, message: unknown) => {
+    addLog(source, normalizeLogLevel(level), String(message ?? ''));
+  });
+
+  browserIngest.on('state', () => {
+    updateStreamTitle();
+    broadcastState();
+  });
+  browserIngest.on('log', (level: unknown, message: unknown) => {
+    addLog('ingest', normalizeLogLevel(level), String(message ?? ''));
   });
 
   updateStreamTitle();
 
   server = createHttpServer(deps);
+  browserIngest.attach(server);
 
   if (ffmpegStatus.available) {
     addLog(
@@ -230,9 +244,9 @@ export async function startApp(overrides?: Partial<EnvConfig>): Promise<RunningA
   pacer.start();
 
   try {
-    await librespot.start();
+    await spotify.start();
   } catch (err) {
-    addLog('app', 'error', `Failed to start go-librespot: ${formatErrorMessage(err)}`);
+    addLog('app', 'error', `Failed to start Spotify backend: ${formatErrorMessage(err)}`);
   }
 
   try {
@@ -252,8 +266,9 @@ export async function startApp(overrides?: Partial<EnvConfig>): Promise<RunningA
   } catch (err) {
     sseHub.close();
     streamHub.close();
+    browserIngest.close();
     try {
-      await librespot.stop();
+      await spotify.stop();
     } catch {
       // Ignore cleanup errors during failed startup.
     }
@@ -295,13 +310,14 @@ export async function startApp(overrides?: Partial<EnvConfig>): Promise<RunningA
 
     sseHub.close();
     streamHub.close();
+    browserIngest.close();
     if (currentServer && typeof currentServer.closeAllConnections === 'function') {
       currentServer.closeAllConnections();
     }
     await serverClosed;
 
     try {
-      await librespot.stop();
+      await spotify.stop();
     } catch {
       // Ignore shutdown errors.
     }

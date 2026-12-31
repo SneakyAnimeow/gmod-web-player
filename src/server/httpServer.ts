@@ -3,11 +3,12 @@ import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import type { AdminAuth } from '../auth.js';
+import type { BrowserIngestServer } from '../audio/browserIngest.js';
 import type { Mp3Encoder } from '../audio/encoder.js';
 import type { PcmPacer } from '../audio/pcmPacer.js';
 import type { StreamHub } from '../audio/streamHub.js';
 import type { SettingsStore } from '../config.js';
-import type { LibrespotManager } from '../spotify/librespotManager.js';
+import type { SpotifyController } from '../spotify/spotifyController.js';
 import type {
   AdminStateSnapshot,
   AppSettings,
@@ -33,7 +34,8 @@ export interface AppServerDeps {
   pacer: PcmPacer;
   encoder: Mp3Encoder;
   streamHub: StreamHub;
-  librespot: LibrespotManager;
+  spotify: SpotifyController;
+  browserIngest: BrowserIngestServer;
   sseHub: SseHub;
   publicDir: string;
   startedAt: number;
@@ -62,14 +64,16 @@ export function buildPublicSnapshot(deps: AppServerDeps): PublicStateSnapshot {
   return {
     stationName: settings.stationName,
     deviceName: settings.deviceName,
-    daemonState: deps.librespot.getDaemonState(),
-    playback: deps.librespot.getPlaybackState(),
+    spotifyBackend: deps.spotify.getActiveBackend(),
+    daemonState: deps.spotify.getDaemonState(),
+    playback: deps.spotify.getPlaybackState(),
     audioLevel: deps.pacer.getLastLevel(),
+    browserIngest: deps.browserIngest.getStatus(),
     listenerCount: deps.streamHub.getListenerCount(),
     mp3Bitrate: settings.mp3Bitrate,
     testToneEnabled: deps.pacer.isTestToneEnabled(),
     muted: settings.muted,
-    hasStoredCredentials: deps.librespot.hasStoredCredentials(),
+    hasStoredCredentials: deps.spotify.hasStoredCredentials(),
     timestamp: Date.now(),
   };
 }
@@ -80,13 +84,15 @@ export function buildAdminSnapshot(deps: AppServerDeps): AdminStateSnapshot {
   return {
     ...publicSnapshot,
     settings: deps.settingsStore.toPublicSafeSettings(),
-    deviceAuth: deps.librespot.getDeviceAuth(),
-    interactiveAuth: deps.librespot.getInteractiveAuth(),
-    daemonError: deps.librespot.getLastError(),
+    deviceAuth: deps.spotify.getDeviceAuth(),
+    interactiveAuth: deps.spotify.getInteractiveAuth(),
+    daemonError: deps.spotify.getLastError(),
     listeners: deps.streamHub.getListeners(),
     diagnostics: {
       ffmpeg: deps.getFfmpegStatus(),
-      librespot: deps.librespot.getBinaryStatus(),
+      soloist: deps.spotify.getSoloistBinaryStatus(),
+      librespot: deps.spotify.getLibrespotBinaryStatus(),
+      activeBackend: deps.spotify.getActiveBackend(),
       encoderRunning: deps.encoder.isRunning(),
       encoderRestarts: deps.encoder.getRestartCount(),
       fifoPath: deps.env.fifoPath,
@@ -94,6 +100,7 @@ export function buildAdminSnapshot(deps: AppServerDeps): AdminStateSnapshot {
       uptimeSeconds: uptimeSeconds(deps),
       bytesEncoded: deps.encoder.getBytesEncoded(),
       testToneEnabled: deps.pacer.isTestToneEnabled(),
+      browserIngestActive: deps.browserIngest.getStatus().active,
     },
     authEnabled: deps.auth.isEnabled(),
   };
@@ -259,7 +266,7 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
-async function callLibrespot<T>(operation: () => Promise<T>): Promise<T> {
+async function callSpotify<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
   } catch (err) {
@@ -277,7 +284,7 @@ async function callInteractiveCallback(
   callbackUrl: string,
 ): Promise<void> {
   try {
-    await deps.librespot.submitInteractiveCallback(callbackUrl);
+    await deps.spotify.submitInteractiveCallback(callbackUrl);
   } catch (err) {
     if (err instanceof HttpError) throw err;
     const message = errorMessage(err);
@@ -292,7 +299,11 @@ async function callInteractiveCallback(
 }
 
 function updateStreamTitle(deps: AppServerDeps, settings: AppSettings): void {
-  const title = formatNowPlayingTitle(settings.stationName, deps.librespot.getPlaybackState());
+  const title = formatNowPlayingTitle(
+    settings.stationName,
+    deps.spotify.getPlaybackState(),
+    deps.browserIngest.getStatus(),
+  );
   deps.streamHub.setStreamTitle(title);
 }
 
@@ -352,7 +363,11 @@ async function routeRequest(
     const settings = deps.settingsStore.get();
     const origin = resolvePublicOrigin(req, deps.env);
     const urls = buildGmodUrls(origin);
-    const title = formatNowPlayingTitle(settings.stationName, deps.librespot.getPlaybackState());
+    const title = formatNowPlayingTitle(
+      settings.stationName,
+      deps.spotify.getPlaybackState(),
+      deps.browserIngest.getStatus(),
+    );
     const isPls = pathname === '/stream.pls';
     const body = isPls
       ? generatePlsPlaylist(urls.mp3, title)
@@ -405,7 +420,7 @@ async function routeRequest(
       ok: true,
       uptimeSeconds: uptimeSeconds(deps),
       encoderRunning: deps.encoder.isRunning(),
-      daemonState: deps.librespot.getDaemonState(),
+      daemonState: deps.spotify.getDaemonState(),
       listenerCount: deps.streamHub.getListenerCount(),
     });
     return;
@@ -508,12 +523,15 @@ async function routeRequest(
       'stationName',
       'deviceName',
       'deviceType',
+      'spotifyBackend',
       'authMode',
       'zeroconfEnabled',
       'zeroconfPersistCredentials',
       'interactiveCallbackPort',
       'spotifyTokenUsername',
       'spotifyTokenAccessToken',
+      'soloistAudioDevice',
+      'soloistApiKey',
       'spotifyBitrate',
       'mp3Bitrate',
       'normalisationEnabled',
@@ -540,6 +558,17 @@ async function routeRequest(
       delete patch.spotifyTokenAccessToken;
     }
 
+    if (body.clearSoloistApiKey === true) {
+      patch.soloistApiKey = '';
+    } else if (
+      typeof patch.soloistApiKey === 'string' &&
+      patch.soloistApiKey.trim().length > 0
+    ) {
+      patch.soloistApiKey = patch.soloistApiKey.trim();
+    } else {
+      delete patch.soloistApiKey;
+    }
+
     const updated = deps.settingsStore.update(patch);
     deps.pacer.setMasterGain(updated.masterGain);
     deps.pacer.setMuted(updated.muted);
@@ -547,9 +576,16 @@ async function routeRequest(
     deps.streamHub.setMp3Bitrate(updated.mp3Bitrate);
     updateStreamTitle(deps, updated);
     await deps.encoder.setBitrate(updated.mp3Bitrate);
-    await callLibrespot(() => deps.librespot.applySettings(updated));
+    await callSpotify(() => deps.spotify.applySettings(updated));
     deps.broadcastState();
     sendJson(res, 200, { ok: true, state: buildAdminSnapshot(deps) });
+    return;
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/ingest/stop') {
+    deps.browserIngest.stopActiveBroadcast();
+    deps.broadcastState();
+    sendJson(res, 200, { ok: true });
     return;
   }
 
@@ -584,14 +620,14 @@ async function routeRequest(
   }
 
   if (method === 'POST' && pathname === '/api/admin/spotify/restart') {
-    await callLibrespot(() => deps.librespot.restart());
+    await callSpotify(() => deps.spotify.restart());
     deps.broadcastState();
     sendJson(res, 200, { ok: true });
     return;
   }
 
   if (method === 'POST' && pathname === '/api/admin/spotify/reset-credentials') {
-    await callLibrespot(() => deps.librespot.resetCredentials());
+    await callSpotify(() => deps.spotify.resetCredentials());
     deps.broadcastState();
     sendJson(res, 200, { ok: true });
     return;
@@ -621,37 +657,37 @@ async function routeRequest(
       skipToUri = body.skipToUri;
     }
     const uri = body.uri;
-    await callLibrespot(() => deps.librespot.getClient().playUri(uri, skipToUri));
+    await callSpotify(() => deps.spotify.playUri(uri, skipToUri));
     sendJson(res, 200, { ok: true });
     return;
   }
 
   if (method === 'POST' && pathname === '/api/admin/player/playpause') {
-    await callLibrespot(() => deps.librespot.getClient().playPause());
+    await callSpotify(() => deps.spotify.playPause());
     sendJson(res, 200, { ok: true });
     return;
   }
 
   if (method === 'POST' && pathname === '/api/admin/player/pause') {
-    await callLibrespot(() => deps.librespot.getClient().pause());
+    await callSpotify(() => deps.spotify.pause());
     sendJson(res, 200, { ok: true });
     return;
   }
 
   if (method === 'POST' && pathname === '/api/admin/player/resume') {
-    await callLibrespot(() => deps.librespot.getClient().resume());
+    await callSpotify(() => deps.spotify.resume());
     sendJson(res, 200, { ok: true });
     return;
   }
 
   if (method === 'POST' && pathname === '/api/admin/player/next') {
-    await callLibrespot(() => deps.librespot.getClient().next());
+    await callSpotify(() => deps.spotify.next());
     sendJson(res, 200, { ok: true });
     return;
   }
 
   if (method === 'POST' && pathname === '/api/admin/player/prev') {
-    await callLibrespot(() => deps.librespot.getClient().prev());
+    await callSpotify(() => deps.spotify.prev());
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -662,7 +698,7 @@ async function routeRequest(
     if (positionMs === null) {
       throw new HttpError(400, 'positionMs must be a finite number');
     }
-    await callLibrespot(() => deps.librespot.getClient().seek(positionMs));
+    await callSpotify(() => deps.spotify.seek(positionMs));
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -673,14 +709,14 @@ async function routeRequest(
     if (volume === null) {
       throw new HttpError(400, 'volume must be a finite number');
     }
-    await callLibrespot(() => deps.librespot.getClient().setVolume(volume));
+    await callSpotify(() => deps.spotify.setVolume(volume));
     sendJson(res, 200, { ok: true });
     return;
   }
 
   if (method === 'POST' && pathname === '/api/admin/player/shuffle') {
     const body = requireObject(await readJsonBody<unknown>(req));
-    await callLibrespot(() => deps.librespot.getClient().setShuffle(Boolean(body.enabled)));
+    await callSpotify(() => deps.spotify.setShuffle(Boolean(body.enabled)));
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -691,10 +727,9 @@ async function routeRequest(
     if (mode !== 'off' && mode !== 'context' && mode !== 'track') {
       throw new HttpError(400, 'mode must be one of "off", "context", or "track"');
     }
-    await callLibrespot(async () => {
-      const client = deps.librespot.getClient();
-      await client.setRepeatContext(mode === 'context');
-      await client.setRepeatTrack(mode === 'track');
+    await callSpotify(async () => {
+      await deps.spotify.setRepeatContext(mode === 'context');
+      await deps.spotify.setRepeatTrack(mode === 'track');
     });
     sendJson(res, 200, { ok: true });
     return;

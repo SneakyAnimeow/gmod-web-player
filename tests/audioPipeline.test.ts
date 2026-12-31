@@ -267,17 +267,25 @@ test('PcmPacer preserves 4-byte frame alignment across FIFO chunk boundaries and
 
     // Part 1: 5 bytes = 1 complete stereo frame (4 bytes) + 1 trailing byte.
     const first = Buffer.from([1, 2, 3, 4, 5]);
+    let observedSource1 = '';
     const firstWait = waitForPcm(
       pacer,
-      (chunk) =>
-        pacer.getLastLevel().source === 'spotify' &&
-        chunk.subarray(0, 4).equals(first.subarray(0, 4)),
+      (chunk) => {
+        if (
+          pacer.getLastLevel().source === 'spotify' &&
+          chunk.subarray(0, 4).equals(first.subarray(0, 4))
+        ) {
+          observedSource1 = pacer.getLastLevel().source;
+          return true;
+        }
+        return false;
+      },
       3000,
     );
     fs.writeSync(writeFd, first);
     const chunk1 = await firstWait;
     assert.equal(chunk1.length, CHUNK_BYTES);
-    assert.equal(pacer.getLastLevel().source, 'spotify');
+    assert.equal(observedSource1, 'spotify');
     assert.equal(chunk1.subarray(0, 4).equals(first.subarray(0, 4)), true);
     // The partial trailing frame must be zeroed, not emitted unaligned.
     assert.equal(chunk1.subarray(4, 8).every((b) => b === 0), true);

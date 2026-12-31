@@ -514,6 +514,12 @@ button {
   border-color: var(--blue-border);
 }
 
+.badge-cyan {
+  color: #a5f3fc;
+  background: rgba(34, 211, 238, 0.12);
+  border-color: rgba(34, 211, 238, 0.38);
+}
+
 .badge-neutral {
   color: var(--muted);
   background: var(--surface-3);
@@ -863,8 +869,14 @@ button {
 
 .icon-green { color: var(--accent-bright); background: var(--accent-soft); border-color: var(--accent-border); }
 .icon-blue { color: #8ec3ff; background: var(--blue-soft); border-color: var(--blue-border); }
+.icon-cyan { color: #67e8f9; background: rgba(34, 211, 238, 0.12); border-color: rgba(34, 211, 238, 0.36); }
 .icon-amber { color: #ffd089; background: var(--amber-soft); border-color: var(--amber-border); }
 .icon-muted { color: var(--muted); }
+
+.title-badge {
+  margin-left: 6px;
+  vertical-align: middle;
+}
 
 .card-head h2 {
   font-size: 15.5px;
@@ -887,6 +899,55 @@ button {
   font-weight: 700;
   letter-spacing: 0.01em;
   color: var(--text-soft);
+}
+
+/* ==========================================================================
+   Card 0: Browser Audio Bridge
+   ========================================================================== */
+
+.ingest-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ingest-status-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ingest-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.ingest-source-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ingest-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.ingest-meta .btn {
+  min-height: 38px;
+}
+
+.ingest-hint {
+  margin-top: 0;
+}
+
+.ingest-live-badge {
+  box-shadow: 0 0 16px rgba(29, 185, 84, 0.18);
 }
 
 /* ==========================================================================
@@ -1127,6 +1188,20 @@ button {
   border-color: var(--red-border);
 }
 
+.callout-amber {
+  background: linear-gradient(160deg, rgba(245, 166, 35, 0.14), transparent 70%), var(--surface-2);
+  border-color: var(--amber-border);
+}
+
+.callout-amber .callout-text {
+  color: #ffe0ad;
+}
+
+.callout-amber .callout-text code {
+  color: #fff0cf;
+  background: rgba(245, 166, 35, 0.16);
+}
+
 .callout-head {
   display: flex;
   align-items: center;
@@ -1241,6 +1316,28 @@ button {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-elevated);
+}
+
+/* Backend selector: hide inactive backend fields cleanly */
+.form[data-backend="soloist"] [data-librespot-only] {
+  display: none !important;
+}
+
+.form[data-backend="librespot"] [data-soloist-only] {
+  display: none !important;
+}
+
+.backend-field .select {
+  max-width: 640px;
+}
+
+.soloist-panel {
+  border-color: var(--blue-border);
+  background: linear-gradient(160deg, rgba(78, 161, 255, 0.06), transparent 60%), var(--bg-elevated);
+}
+
+.soloist-callout {
+  margin-top: 2px;
 }
 
 .toggle-list {
@@ -1714,7 +1811,7 @@ button {
 
 .diag-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 18px;
 }
@@ -1796,6 +1893,18 @@ button {
   border-color: var(--accent-border);
 }
 
+.filter-pill.filter-soloist.active {
+  color: #99f6e4;
+  background: rgba(20, 184, 166, 0.14);
+  border-color: rgba(45, 212, 191, 0.4);
+}
+
+.filter-pill.filter-ingest.active {
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
 .log-console {
   height: 240px;
   overflow-y: auto;
@@ -1839,6 +1948,8 @@ button {
 
 .log-source.src-app { color: #8ec3ff; }
 .log-source.src-librespot { color: #7ff0a0; }
+.log-source.src-soloist { color: #5eead4; }
+.log-source.src-ingest { color: #7dd3fc; }
 .log-source.src-ffmpeg { color: #ffd089; }
 .log-source.src-audio { color: #d7a8ff; }
 
@@ -1997,6 +2108,7 @@ button {
     display: contents;
   }
 
+  #card-ingest { order: 0; }
   #card-urls { order: 1; }
   #card-spotify { order: 2; }
   #card-player { order: 3; }
@@ -2017,6 +2129,17 @@ button {
 
   .diag-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .ingest-status-grid,
+  .ingest-meta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ingest-meta .btn {
+    width: 100%;
   }
 }
 
@@ -2055,8 +2178,14 @@ button {
 
   .field-grid,
   .stat-pair,
-  .mixer-buttons {
+  .mixer-buttons,
+  .ingest-status-grid,
+  .ingest-meta {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ingest-meta .btn {
+    width: 100%;
   }
 
   .url-row {

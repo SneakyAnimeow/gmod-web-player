@@ -746,8 +746,14 @@ function computeFallbackBars(nowSec) {
 
   if (latestState) {
     const pb = latestState.playback || {};
+    const browserActive = Boolean(
+      latestState.browserIngest && latestState.browserIngest.active,
+    );
+    const browserSource = lv.source === 'browser';
     const liveOrTest =
       Boolean(latestState.testToneEnabled) ||
+      browserActive ||
+      browserSource ||
       Boolean(pb.connected && pb.active && !pb.paused && !pb.stopped);
     if (!liveOrTest) signalActive = false;
   }
@@ -885,11 +891,19 @@ function updateProgress() {
   const s = latestState;
   const pb = s && s.playback && typeof s.playback === 'object' ? s.playback : null;
   const track = pb && pb.track && typeof pb.track === 'object' ? pb.track : null;
+  const testTone = Boolean(s && s.testToneEnabled);
+  const browserActive = Boolean(
+    s &&
+      !testTone &&
+      s.browserIngest &&
+      typeof s.browserIngest === 'object' &&
+      s.browserIngest.active,
+  );
 
   let position = 0;
   let duration = 0;
 
-  if (s && !s.testToneEnabled && pb && track && !pb.stopped) {
+  if (s && !testTone && !browserActive && pb && track && !pb.stopped) {
     duration = Math.max(0, Number(track.durationMs) || 0);
     const base = Math.max(0, Number(track.positionMs) || 0);
     position = base;
@@ -906,8 +920,13 @@ function updateProgress() {
   const percent = duration > 0 ? clamp((position / duration) * 100, 0, 100) : 0;
   els.progressFill.style.width = `${percent.toFixed(2)}%`;
   els.progressBar.setAttribute('aria-valuenow', String(Math.round(percent)));
-  setText(els.currentTime, formatTime(position));
-  setText(els.durationTime, formatTime(duration));
+  if (browserActive) {
+    setText(els.currentTime, 'LIVE');
+    setText(els.durationTime, '');
+  } else {
+    setText(els.currentTime, formatTime(position));
+    setText(els.durationTime, formatTime(duration));
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -984,6 +1003,9 @@ function renderState() {
   const pb = s.playback && typeof s.playback === 'object' ? s.playback : {};
   const track = pb.track && typeof pb.track === 'object' ? pb.track : null;
   const testTone = Boolean(s.testToneEnabled);
+  const browserIngest =
+    s.browserIngest && typeof s.browserIngest === 'object' ? s.browserIngest : null;
+  const browserActive = Boolean(browserIngest && browserIngest.active) && !testTone;
   const daemonReady = s.daemonState === 'ready';
   const deviceName = cleanText(pb.deviceName) || cleanText(s.deviceName) || 'Spotify Device';
   const station = cleanText(s.stationName) || 'GMod Spotify Radio';
@@ -993,6 +1015,9 @@ function renderState() {
   if (testTone) {
     nextMode = 'test';
     statusLabel = 'TEST TONE ACTIVE';
+  } else if (browserActive) {
+    nextMode = 'live';
+    statusLabel = 'LIVE FROM BROWSER';
   } else if (!daemonReady) {
     nextMode = 'waiting';
     statusLabel = 'WAITING FOR SPOTIFY SETUP';
@@ -1023,6 +1048,16 @@ function renderState() {
     title = 'Test Tone';
     artists = 'Station Calibration Signal';
     album = 'Live encoder reference tone';
+  } else if (browserActive && browserIngest) {
+    const ingestTitle = cleanText(browserIngest.title);
+    const ingestLabel = cleanText(browserIngest.label);
+    const ingestArtist = cleanText(browserIngest.artist);
+    const ingestAlbum = cleanText(browserIngest.album);
+    title = ingestTitle || ingestLabel || 'Browser Audio Broadcast';
+    artists = ingestArtist || 'Live Audio Bridge';
+    album = ingestAlbum || station;
+    const cover = typeof browserIngest.coverUrl === 'string' ? browserIngest.coverUrl.trim() : '';
+    if (cover) artUrl = cover;
   } else if (track && !pb.stopped) {
     title = cleanText(track.name) || 'Unknown track';
     const names = Array.isArray(track.artistNames)

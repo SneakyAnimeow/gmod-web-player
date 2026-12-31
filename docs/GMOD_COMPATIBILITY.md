@@ -234,7 +234,38 @@ headers instead.
 
 ---
 
-## 5. Quick Reference
+## 5. Spotify Playback Backends & `aes key code 1` on VPS
+
+Spotify playback can be sourced three different ways. **All three feed the exact same
+GMod BASS-compatible `/stream.pls` / `/stream.m3u` / `/stream.mp3` pipeline** described
+above, so Media Player Redux compatibility is identical regardless of the source.
+
+| Backend | How audio enters the app | Best for | Limitations |
+| --- | --- | --- | --- |
+| **`go-librespot`** (default) | Spotify Connect speaker → PCM FIFO → PcmPacer → FFmpeg | Residential IPs, eligible accounts | Cloud VPS IPs and some newer accounts get a server-side `failed retrieving aes key with code 1` refusal from Spotify; not fixable client-side |
+| **Official `Spotify Soloist`** (`spotify/soloist`) | Official Spotify playback engine → PulseAudio null sink (`gmod_radio_sink.monitor`) → `parec` → FFmpeg | 100% headless VPS, Jam & Lossless | Requires Spotify Premium + Soloist developer API key; builds expire after 90 days; initial pairing must happen from LAN/local session (copy `data/soloist` to the VPS) |
+| **Browser Tab Audio Bridge** | Chrome/Edge tab (`open.spotify.com`, shows as "Web Player (Chrome)") captures tab audio → WebSocket `WS /api/admin/ingest` → FFmpeg | Fastest VPS setup, zero extra binaries, immune to `code 1` | Browser tab must stay open and sharing; convenient manual/desktop-assisted operation |
+
+### `aes key code 1` on VPS IPs
+
+`go-librespot` relies on Spotify's librespot protocol to obtain the track's AES decryption key.
+Spotify increasingly refuses that request with **`failed retrieving aes key with code 1`** for
+cloud/datacenter IP ranges and newer accounts. This happens server-side during key retrieval,
+before any audio is decoded, so it is not a bug in `go-librespot`, this project, or GMod.
+
+Workarounds:
+
+1. **Browser Tab Audio Bridge** — `/admin` → **Broadcast Browser Tab** → pick the Spotify tab
+   with **Share tab audio** checked. Streams live PCM to `/api/admin/ingest`. No binaries, works
+   on any VPS.
+2. **Spotify Soloist** — install the official binary at `./bin/soloist`, run
+   `./scripts/setup-soloist-vps.sh` on Debian/Ubuntu (creates the headless PulseAudio
+   `gmod_radio_sink` null sink and monitor), then select **Spotify Soloist** in `/admin` and
+   paste the API key.
+
+---
+
+## 6. Quick Reference
 
 | Goal | URL | Requirements |
 | --- | --- | --- |

@@ -1,6 +1,11 @@
 import type { IncomingMessage } from 'node:http';
 import type { TLSSocket } from 'node:tls';
-import type { EnvConfig, GmodUrls, PlaybackState } from '../types.js';
+import type {
+  BrowserIngestStatus,
+  EnvConfig,
+  GmodUrls,
+  PlaybackState,
+} from '../types.js';
 
 export function sanitizeHeaderValue(value: string, maxLen = 128): string {
   const cleaned = String(value ?? '')
@@ -69,7 +74,23 @@ export function buildGmodUrls(origin: string): GmodUrls {
   };
 }
 
-export function formatNowPlayingTitle(stationName: string, playback: PlaybackState): string {
+export function formatNowPlayingTitle(
+  stationName: string,
+  playback: PlaybackState,
+  browserIngest?: BrowserIngestStatus,
+): string {
+  if (browserIngest?.active) {
+    const title = browserIngest.title.trim();
+    if (title.length > 0) {
+      const artist = browserIngest.artist.trim();
+      return sanitizeHeaderValue(artist.length > 0 ? `${artist} - ${title}` : title);
+    }
+    const label = browserIngest.label.trim();
+    if (label.length > 0) {
+      return sanitizeHeaderValue(`${label} | ${stationName || 'GMod Spotify Radio'}`);
+    }
+  }
+
   if (playback.track && playback.track.name && !playback.stopped) {
     const name = playback.track.name.trim();
     const artists = (playback.track.artistNames ?? [])
